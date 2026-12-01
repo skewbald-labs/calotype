@@ -453,6 +453,23 @@ def robots_txt() -> str:
     return f"User-agent: *\nAllow: /\nDisallow: /v1/\nDisallow: /try\nDisallow: /oauth/\n\nSitemap: {SITE_ORIGIN}/sitemap.xml\n"
 
 
+INDEXNOW_KEY_FILE = "indexnow-key.txt"
+_INDEXNOW_KEY = re.compile(r"[A-Za-z0-9-]{8,128}")
+
+
+def indexnow_key(site_dir: Path) -> str | None:
+    """The site's IndexNow key (https://www.indexnow.org/documentation), or None when there is none.
+
+    IndexNow tells Bing and the other engines behind it that a URL is new or changed. The key is
+    public by design: an engine fetches ``/<key>.txt`` and expects the key in it, which proves
+    that whoever submits URLs for this host also controls it. ``deploy/indexnow.py`` submits."""
+    path = site_dir / INDEXNOW_KEY_FILE
+    if not path.is_file():
+        return None
+    key = path.read_text(encoding="utf-8").strip()
+    return key if _INDEXNOW_KEY.fullmatch(key) else None
+
+
 def llms_txt(site_dir: Path, paid_open: bool = True, oauth_on: bool = False, usdc_on: bool = False) -> str:
     """``/llms.txt`` (https://llmstxt.org): what Calotype is, for a model, in plain Markdown.
 
@@ -510,6 +527,9 @@ def add_site_routes(
             "/llms.txt", text_endpoint(llms_txt(site_dir, paid_open, oauth_on, usdc_on), "text/plain; charset=utf-8"),
             include_in_schema=False,
         )
+    key = indexnow_key(site_dir)
+    if key:
+        app.add_route(f"/{key}.txt", text_endpoint(key, "text/plain; charset=utf-8"), include_in_schema=False)
     for path, (data, media_type) in {**brand_files(site_dir), **image_files(site_dir)}.items():
         app.add_route(path, file_endpoint(data, media_type), include_in_schema=False)
 

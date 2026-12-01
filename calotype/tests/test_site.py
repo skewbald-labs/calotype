@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from calotype.app import create_app
 from calotype.config import SITE_DIR
-from calotype.pages import DRAFT_BANNER, PAGES, SITE_ORIGIN, canonical_url, render_page
+from calotype.pages import DRAFT_BANNER, PAGES, SITE_ORIGIN, canonical_url, indexnow_key, render_page
 from calotype.ratelimit import SlidingWindowLimiter
 from calotype.ssrf import AddressPolicy
 
@@ -253,6 +253,27 @@ def test_robots_points_at_the_sitemap(site):
     assert "User-agent: *" in r.text
     assert "Disallow: /v1/" in r.text
     assert f"Sitemap: {SITE_ORIGIN}/sitemap.xml" in r.text
+
+
+def test_indexnow_key_file_is_served_at_its_own_name(site):
+    """IndexNow engines fetch /<key>.txt and expect exactly the key (https://www.indexnow.org/documentation)."""
+    key = indexnow_key(SITE_DIR)
+    assert key and re.fullmatch(r"[a-f0-9]{32}", key)
+    r = site.get(f"/{key}.txt")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/plain")
+    assert r.text == key
+    assert site.get("/" + "0" * 32 + ".txt").status_code == 404
+    # The key file is proof of control, not a page: it stays out of the sitemap.
+    assert key not in site.get("/sitemap.xml").text
+
+
+def test_indexnow_key_is_ignored_when_missing_or_malformed(tmp_path):
+    assert indexnow_key(tmp_path) is None
+    (tmp_path / "indexnow-key.txt").write_text("not a key!\n")
+    assert indexnow_key(tmp_path) is None
+    (tmp_path / "indexnow-key.txt").write_text("abcdef0123456789\n")
+    assert indexnow_key(tmp_path) == "abcdef0123456789"
 
 
 def test_logo_files_are_served_for_directories(site):
