@@ -11,8 +11,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.async_api import Browser, Error as PlaywrightError, Playwright, Route, async_playwright
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from .egress import EgressSession
+from .egress import UNREACHABLE_HEADER, EgressSession
 from .params import CONTENT_TYPES, ScreenshotParams
 from .ssrf import AddressPolicy, BlockedTarget, is_blocked_hostname, parse_ip_literal
 
@@ -59,6 +60,15 @@ class CaptureResult:
     # The page's address after redirects. Returned to the caller (the MCP tool
     # shows it); never stored or logged.
     final_url: str | None = None
+    # True when the page had not reached the requested wait_until state by the load budget
+    # (LOAD_RESERVE_S) and was captured as it stood. Sent as X-Calotype-Load: incomplete.
+    incomplete: bool = False
+
+
+# Said when no address of the page's host would accept a connection (egress.py).
+UNREACHABLE_MESSAGE = (
+    "The site did not accept a connection from Calotype's servers (it may refuse cloud servers)."
+)
 
 
 # The scroll pass before a full-page capture (Renderer._scroll_through).
@@ -66,6 +76,17 @@ SCROLL_PAUSE_MS = 120  # at each screen, long enough for an observer to fire and
 SCROLL_BUDGET_S = 6.0  # the whole pass, however tall the page
 SCROLL_IDLE_S = 2.0  # then up to this long for lazily loaded images
 SCROLL_RESERVE_S = 6.0  # time always left for the screenshot itself
+
+# How a capture spends its time (capture_timeout_s, 30 s in production), counted back from the end.
+# A page that has arrived but whose load (or networkidle) has not come, because one slow resource
+# holds it up, is captured as it stands when LOAD_RESERVE_S remain: at 18 s of 30. That leaves a
+# full-page capture its scroll pass (SCROLL_BUDGET_S, 6 s) and the screenshot and encoding their
+# reserve (SCROLL_RESERVE_S, 6 s), so the stop is early enough never to end in a 504.
+LOAD_RESERVE_S = SCROLL_BUDGET_S + SCROLL_RESERVE_S
+# A page that has not started to arrive (no response committed) is given up when only the
+# screenshot's reserve is left: at 24 s of 30, a 504. A committed page whose DOMContentLoaded has
+# not come by the load budget gets the same time for it.
+COMMIT_RESERVE_S = SCROLL_RESERVE_S
 _SCROLL_THROUGH_JS = """async ({step, pause, maxY, budget}) => {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const height = () => Math.max(document.documentElement ? document.documentElement.scrollHeight : 0,
@@ -241,25 +262,17 @@ class Renderer:
             remaining_ms = max(1000, int((deadline - time.monotonic()) * 1000))
             page.set_default_timeout(remaining_ms)
             try:
-                response = await self._goto(page, params, remaining_ms, session)
+                response, incomplete = await self._navigate(page, params, session, deadline)
             except PlaywrightError as e:
-                if session.exceeded:
-                    raise CaptureError(
-                        422, "page_too_large", f"The page downloaded more than {self.max_page_bytes} bytes."
-                    )
-                if session.blocked_hosts or blocked:
-                    raise CaptureError(
-                        422, "blocked_target", "The page or a redirect pointed to a private or disallowed address."
-                    )
-                if "Timeout" in type(e).__name__ or "Timeout" in str(e).split("\n", 1)[0]:
-                    raise CaptureError(504, "timeout", "The page did not load in time.")
-                raise CaptureError(422, "target_unreachable", _short_nav_error(str(e)))
+                raise self._navigation_error(e, session, blocked) from None
 
             if response is not None:
                 if response.headers.get("x-calotype-blocked"):
                     raise CaptureError(
                         422, "blocked_target", "The page or a redirect pointed to a private or disallowed address."
                     )
+                if response.headers.get(UNREACHABLE_HEADER.lower()) and session.unreachable_hosts:
+                    raise CaptureError(422, "target_unreachable", UNREACHABLE_MESSAGE)
                 req = response.request
                 while req is not None:
                     if req.url.split(":", 1)[0].lower() not in ("http", "https"):
@@ -275,11 +288,14 @@ class Renderer:
                         raise CaptureError(
                             422, "blocked_target", "The page or a redirect pointed to a private or disallowed address."
                         )
+                    if session.unreachable_hosts:
+                        raise CaptureError(422, "target_unreachable", UNREACHABLE_MESSAGE)
                     raise CaptureError(422, "target_unreachable", "The page could not be loaded.")
                 raise CaptureError(422, "blocked_target", "The page ended on a disallowed scheme.")
 
             if params.delay_ms:
-                await asyncio.sleep(params.delay_ms / 1000)
+                # Never so long that the screenshot's own reserve is eaten into.
+                await asyncio.sleep(min(params.delay_ms / 1000, max(0.0, deadline - time.monotonic() - SCROLL_RESERVE_S)))
 
             scroll_y = None
             if params.full_page:
@@ -303,6 +319,7 @@ class Renderer:
                 # captured (a scroll_y past the last screen is moved up to it; None if unknown).
                 meta={"egress_bytes": session.bytes_in, "page_height": page_height, "scroll_y": scroll_y},
                 final_url=page.url,
+                incomplete=incomplete,
             )
         finally:
             if context is not None:
@@ -312,24 +329,63 @@ class Renderer:
                     pass
             await session.close()
 
-    async def _goto(self, page, params: ScreenshotParams, timeout_ms: int, session: EgressSession):
-        """Navigate, but stop waiting as soon as the page passes the byte cap."""
-        nav = asyncio.ensure_future(page.goto(params.url, wait_until=params.wait_until, timeout=timeout_ms))
-        cut = asyncio.ensure_future(session.exceeded_event.wait())
-        try:
-            await asyncio.wait({nav, cut}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            cut.cancel()
-        if nav.done():
-            return nav.result()
-        # Over the cap mid-load: stop loading and capture what arrived.
-        nav.add_done_callback(lambda f: f.cancelled() or f.exception())
-        nav.cancel()
-        try:
-            await asyncio.wait_for(page.evaluate("() => window.stop()"), 2)
-        except (PlaywrightError, asyncio.TimeoutError):
-            pass
-        return None
+    async def _navigate(self, page, params: ScreenshotParams, session: EgressSession, deadline: float):
+        """Open the page and wait for ``params.wait_until``, within the capture's budget.
+
+        Returns ``(response, incomplete)``. The response is None when the byte cap cut the page
+        off before it committed. ``incomplete`` is True when the page had arrived but the state
+        asked for had not come when the load budget ran out (LOAD_RESERVE_S before the end): the
+        page is stopped and captured as it stands, instead of the capture running into a 504.
+        A page that never starts to arrive is a 504 at COMMIT_RESERVE_S before the end. Raises
+        PlaywrightError when the navigation itself fails.
+        """
+        cap = self.capture_timeout_s
+        started = deadline - cap
+        # The reserves assume the 30 s cap; with a shorter one (CALOTYPE_CAPTURE_TIMEOUT_S), the
+        # waits still get a quarter and a half of it rather than nothing.
+        load_by = max(deadline - LOAD_RESERVE_S, started + cap / 4)
+        commit_by = max(deadline - COMMIT_RESERVE_S, started + cap / 2)
+        waited = f"{commit_by - started:.0f}"
+        status, response = await _until(
+            page.goto(params.url, wait_until="commit", timeout=_ms_until(commit_by) + 1000), session, commit_by
+        )
+        if status == "timeout":
+            raise CaptureError(504, "timeout", f"The site did not start sending the page within {waited} seconds.")
+        if status == "cut":
+            await _stop(page)
+            return None, False
+        if params.wait_until == "commit":
+            return response, False
+        state = params.wait_until
+        wait_by = commit_by if state == "domcontentloaded" else load_by
+        status, _ = await _until(page.wait_for_load_state(state, timeout=_ms_until(wait_by) + 1000), session, wait_by)
+        if status == "done":
+            return response, False
+        if status == "timeout" and state != "domcontentloaded":
+            # The page is there but still loading. Its DOMContentLoaded nearly always came long ago;
+            # if not, it gets until commit_by, as a page that is still arriving.
+            status, _ = await _until(
+                page.wait_for_load_state("domcontentloaded", timeout=_ms_until(commit_by) + 1000), session, commit_by
+            )
+        if status == "timeout" and not await _has_content(page):
+            raise CaptureError(504, "timeout", f"The page did not show anything within {waited} seconds.")
+        # Stop what is still loading, so nothing moves under the screenshot and it does not wait on
+        # a font or image that will never come.
+        await _stop(page)
+        return response, status != "cut"
+
+    def _navigation_error(self, e: PlaywrightError, session: EgressSession, blocked: int) -> CaptureError:
+        if session.exceeded:
+            return CaptureError(422, "page_too_large", f"The page downloaded more than {self.max_page_bytes} bytes.")
+        if session.blocked_hosts or blocked:
+            return CaptureError(
+                422, "blocked_target", "The page or a redirect pointed to a private or disallowed address."
+            )
+        if session.unreachable_hosts:
+            return CaptureError(422, "target_unreachable", UNREACHABLE_MESSAGE)
+        if isinstance(e, PlaywrightTimeoutError) or "Timeout" in str(e).split("\n", 1)[0]:
+            return CaptureError(504, "timeout", "The page did not load in time.")
+        return CaptureError(422, "target_unreachable", _short_nav_error(str(e)))
 
     def _plainly_blocked(self, host: str, url: str) -> bool:
         """Cheap check in the router; the proxy does the full check with DNS."""
@@ -433,6 +489,60 @@ class Renderer:
         if params.format == "webp":
             data = await asyncio.to_thread(_to_webp, data, params.effective_quality() or 80)
         return data
+
+
+def _ms_until(t: float) -> int:
+    return max(1000, int((t - time.monotonic()) * 1000))
+
+
+async def _until(aw, session: EgressSession, by: float):
+    """Await ``aw`` until monotonic time ``by``, or until the session passes its byte cap.
+
+    Returns ``("done", result)``, ``("cut", None)`` or ``("timeout", None)``; a Playwright timeout
+    from ``aw`` itself counts as ``"timeout"``, and its other errors are raised. ``aw`` is
+    cancelled if it has not finished, and its outcome is always retrieved, so nothing is left to
+    be logged as an exception that was never retrieved, even when the capture's own time limit
+    cancels this.
+    """
+    task = asyncio.ensure_future(aw)
+    cut = asyncio.ensure_future(session.exceeded_event.wait())
+    try:
+        done, _ = await asyncio.wait({task, cut}, timeout=max(0.0, by - time.monotonic()), return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        cut.cancel()
+        task.add_done_callback(_retrieve)
+        if not task.done():
+            task.cancel()
+    if task in done:
+        try:
+            return "done", task.result()
+        except PlaywrightTimeoutError:
+            return "timeout", None
+    if session.exceeded:
+        return "cut", None
+    return "timeout", None
+
+
+def _retrieve(f: asyncio.Future) -> None:
+    if not f.cancelled():
+        f.exception()
+
+
+async def _stop(page) -> None:
+    try:
+        await asyncio.wait_for(page.evaluate("() => window.stop()"), 2)
+    except (PlaywrightError, asyncio.TimeoutError):
+        pass
+
+
+async def _has_content(page) -> bool:
+    """Whether a page that has not reached DOMContentLoaded has drawn anything worth capturing."""
+    try:
+        return bool(await asyncio.wait_for(
+            page.evaluate("() => !!document.body && document.body.childElementCount > 0"), 2
+        ))
+    except (PlaywrightError, asyncio.TimeoutError):
+        return False
 
 
 def _to_webp(png: bytes, quality: int) -> bytes:

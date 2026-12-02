@@ -445,6 +445,8 @@ def _summary(shot: Any) -> str:
         text += f" The page answered HTTP {result.target_status}."
     if result.truncated:
         text += " The page passed the 50 MB download limit; the image shows what had loaded by then."
+    if getattr(result, "incomplete", False):
+        text += " The page had not finished loading when it was captured, so parts may be missing; calling again may help."
     meta = result.meta or {}
     text += below_the_fold(params, meta.get("page_height"), meta.get("scroll_y"))
     text += f" This key has used {shot.used} of {shot.limit} screenshots this month."

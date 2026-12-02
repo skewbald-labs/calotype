@@ -217,3 +217,112 @@ def test_policy_dns_timeout():
 
     with pytest.raises(BlockedTarget):
         _check("http://slow.example/", AddressPolicy(resolver=slow, resolve_timeout_s=0.05))
+
+
+# --- the egress proxy's connect: every checked address, at once, first one wins -------------
+
+
+def _connect_first(ips, port, **kw):
+    import time
+
+    from calotype.egress import connect_first
+
+    async def go():
+        started = time.monotonic()
+        conn = await connect_first(ips, port, **kw)
+        took = time.monotonic() - started
+        peer = None
+        if conn is not None:
+            peer = conn[1].get_extra_info("peername")[0]
+            conn[1].close()
+        return peer, took
+
+    return asyncio.run(go())
+
+
+@pytest.fixture
+def blackhole():
+    from .conftest import Blackhole
+
+    with Blackhole() as b:
+        yield b
+
+
+@pytest.fixture
+def listener_beside(blackhole):
+    """A plain listener on 127.0.0.3 at the blackhole's port: the one address of a host that answers."""
+    import socket
+
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.3", blackhole.port))
+    s.listen(8)
+    yield s
+    s.close()
+
+
+def test_connect_does_not_wait_out_a_dead_address_before_trying_the_next(blackhole, listener_beside):
+    peer, took = _connect_first(["127.0.0.1", "127.0.0.3"], blackhole.port, timeout_s=5, stagger_s=0.2)
+    assert peer == "127.0.0.3"
+    assert took < 1.5
+
+
+def test_connect_moves_on_at_once_from_a_refused_address(blackhole, listener_beside):
+    peer, took = _connect_first(["127.0.0.2", "127.0.0.3"], blackhole.port, timeout_s=5, stagger_s=3)
+    assert peer == "127.0.0.3"
+    assert took < 1
+
+
+def test_connect_gives_up_on_a_host_at_one_timeout_for_all_its_addresses(blackhole):
+    peer, took = _connect_first(["127.0.0.1", "127.0.0.2", "127.0.0.1"], blackhole.port, timeout_s=1.5, stagger_s=0.1)
+    assert peer is None
+    assert 1.4 < took < 2.5
+
+
+def test_connect_dials_only_the_addresses_it_was_given(blackhole, listener_beside):
+    # The listener on 127.0.0.3 is up, but it is not in the list: nothing reaches it.
+    peer, _ = _connect_first(["127.0.0.2"], blackhole.port, timeout_s=1)
+    assert peer is None
+
+
+def test_families_alternate_starting_with_the_first():
+    from calotype.egress import _interleave
+
+    assert _interleave(["::1", "::2", "1.1.1.1", "2.2.2.2", "3.3.3.3"]) == ["::1", "1.1.1.1", "::2", "2.2.2.2", "3.3.3.3"]
+    assert _interleave(["1.1.1.1", "::1"]) == ["1.1.1.1", "::1"]
+
+
+@pytest.mark.parametrize("connect", [True, False])
+def test_the_proxy_says_unreachable_not_blocked_when_no_address_connects(blackhole, monkeypatch, connect):
+    """A CONNECT or plain GET to a host that takes no connection: 502 and X-Calotype-Unreachable.
+
+    Not 403 with X-Calotype-Blocked, which would report a private address that is not there.
+    """
+    from calotype import egress
+
+    monkeypatch.setattr(egress, "CONNECT_TIMEOUT_S", 1.0)
+
+    async def resolver(host, port):
+        return [ipaddress.ip_address("127.0.0.2"), ipaddress.ip_address("127.0.0.1")]
+
+    port = blackhole.port
+    policy = AddressPolicy(resolver=resolver, exceptions=frozenset({("127.0.0.1", port), ("127.0.0.2", port)}))
+
+    async def go():
+        session = await egress.EgressSession(policy=policy, max_bytes=1 << 20).start()
+        try:
+            reader, writer = await asyncio.open_connection("127.0.0.1", session.port)
+            if connect:
+                writer.write(f"CONNECT dead.example:{port} HTTP/1.1\r\nHost: dead.example:{port}\r\n\r\n".encode())
+            else:
+                writer.write(f"GET http://dead.example:{port}/ HTTP/1.1\r\nHost: dead.example:{port}\r\n\r\n".encode())
+            head = (await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)).decode()
+            writer.close()
+            return head, session.unreachable_hosts, session.blocked_hosts
+        finally:
+            await session.close()
+
+    head, unreachable, blocked = asyncio.run(go())
+    assert head.startswith("HTTP/1.1 502 ")
+    assert "X-Calotype-Unreachable: 1" in head and "Blocked" not in head
+    assert unreachable == ["dead.example"] and blocked == []

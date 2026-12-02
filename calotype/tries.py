@@ -119,6 +119,8 @@ def result_content(
         notes.append(f"the page answered HTTP {shot.target_status}")
     if shot.truncated:
         notes.append("the page hit the download limit, so parts may be missing")
+    if shot.incomplete:
+        notes.append("the page had not finished loading, so parts may be missing")
     return f"""  <h1>Calotype's screenshot</h1>
   <p class="lede">This is <code>{where}</code> as Calotype's browser rendered it just now.</p>
   <figure class="shot">
@@ -282,5 +284,6 @@ def add_try_routes(app: FastAPI, *, settings: Settings, policy: AddressPolicy, r
             target_status=shot.target_status,
             blocked_requests=shot.blocked_requests,
             truncated=shot.truncated,
+            load="incomplete" if shot.incomplete else "complete",
         )
         return page(result_content(shot, target, try_form(site_dir, limits), free_quota, button))

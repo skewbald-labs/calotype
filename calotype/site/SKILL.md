@@ -48,7 +48,7 @@ One screen is easier to read than a 20,000 px strip. Capture the first screen, t
 ## Usage and limits
 
 - Every response carries `X-Calotype-Usage: used/limit` for the month. Only captures that return an image count.
-- 30 seconds per capture. Pages that need longer: try `wait_until=domcontentloaded` or a smaller `delay_ms`.
+- 30 seconds per capture. A page still loading after 18 seconds is captured as it stands, with `X-Calotype-Load: incomplete` (the MCP tool says so in its text). Pages that need longer: try `wait_until=domcontentloaded` or a smaller `delay_ms`.
 - When the month's quota runs out, the error says so and links to <https://calotype.dev/pricing>.
 
 ## Buying more (only with the user's approval)

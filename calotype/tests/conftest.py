@@ -3,6 +3,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import socket
 import sqlite3
 import threading
 import uuid
@@ -192,6 +193,8 @@ class LocalServer:
     def __init__(self, routes: dict[str, Callable[["LocalServer"], tuple[int, dict, bytes]]] | None = None):
         self.hits: list[str] = []
         self.routes = routes or {}
+        # A route can wait on this to hang until the server shuts down (see ``hang``).
+        self.release = threading.Event()
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -224,5 +227,44 @@ class LocalServer:
         return self
 
     def __exit__(self, *exc):
+        self.release.set()
         self.httpd.shutdown()
         self.httpd.server_close()
+
+
+def hang(server: LocalServer) -> tuple[int, dict, bytes]:
+    """A route that never answers while the test runs, as a stuck image or script on a real page."""
+    server.release.wait(60)
+    return 200, {"Content-Type": "text/plain"}, b""
+
+
+class Blackhole:
+    """A port on 127.0.0.1 whose listen queue is full, so new connections to it hang unanswered.
+
+    The kernel drops their SYNs, as a host that drops packets from cloud servers does: a connect
+    neither succeeds nor is refused until the caller gives up. ``127.0.0.2`` on the same port
+    refuses at once (nothing listens there).
+    """
+
+    def __init__(self):
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(0)
+        self.port = self.sock.getsockname()[1]
+        self._fill = []
+        for _ in range(4):
+            c = socket.socket()
+            c.setblocking(False)
+            try:
+                c.connect(("127.0.0.1", self.port))
+            except BlockingIOError:
+                pass
+            self._fill.append(c)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        for c in self._fill:
+            c.close()
+        self.sock.close()

@@ -14,10 +14,11 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from calotype.app import create_app
+from calotype.storage import current_month
 from calotype.capture import Renderer
 from calotype.ssrf import AddressPolicy
 
-from .conftest import LocalServer, fake_resolver
+from .conftest import Blackhole, LocalServer, fake_resolver, hang
 
 
 @pytest.fixture
@@ -91,6 +92,16 @@ def site(canary):
         "/redirect": lambda _s: (302, {"Location": f"http://127.0.0.1:{c}/redirected"}, b""),
         "/redirect-meta": html(f"<meta http-equiv='refresh' content='0;url=http://127.0.0.1:{c}/meta'>"),
         "/redirect-file": lambda _s: (302, {"Location": "file:///etc/passwd"}, b""),
+        # A red page whose load event never comes: one image on it never arrives.
+        "/stuck": html(
+            "<!doctype html><style>html,body{margin:0;background:#f00}</style>"
+            "<body><h1>Most of the page</h1><img src='/never.png'></body>"
+        ),
+        # The same, waiting on a script in the head: the page stays blank until DOMContentLoaded.
+        "/stuck-head": html("<!doctype html><head><script src='/never.js'></script></head><body></body>"),
+        "/never.png": hang,
+        "/never.js": hang,
+        "/never": hang,
         # 3 MB of HTML: the main document itself crosses a 1 MB cap.
         "/big": html("<!doctype html><p>big</p><!--" + "x" * (3 * 1024 * 1024) + "-->"),
     }
@@ -367,3 +378,132 @@ def test_the_mcp_tool_text_follows_the_screens_of_a_real_page(make_client, site,
     assert "This is screen 5 of about 5 (y = 3,200 to 4,000 of about 4,000 px): the bottom of the page." in last
     short = text(url=site.url("/short"))
     assert "This is screen" not in short and "scroll_y" not in short
+
+
+# --- pages that do not finish, and hosts that cannot be reached -------------------------------
+#
+# These run with a 14 s capture limit instead of 30 s, so the budgets fall 16 s earlier: the load
+# wait ends at 2 s (LOAD_RESERVE_S, 12 s, before the end) and the wait for a page to start
+# arriving at 8 s (COMMIT_RESERVE_S, 6 s, before the end).
+
+
+def _never_retrieved(caplog) -> list[str]:
+    import gc
+
+    gc.collect()
+    return [r.getMessage() for r in caplog.records if "never retrieved" in r.getMessage()]
+
+
+def test_a_page_whose_load_never_comes_is_captured_as_it_stands(make_client, site, free_key, store, caplog):
+    client = make_client(capture_timeout_s=14)
+    r = client.get("/v1/screenshot", params={"url": site.url("/stuck"), "width": 400, "height": 300}, headers=auth(free_key))
+    assert r.status_code == 200, r.text
+    assert r.headers["x-calotype-load"] == "incomplete"
+    assert r.elapsed.total_seconds() < 7
+    assert _pixels(r, (200, 250)) == ((400, 300), [(255, 0, 0)])  # what had arrived is there
+    # It is an image, so it counts like any other.
+    assert store.get_usage(store.get_key(free_key).id, current_month()) == 1
+    assert _never_retrieved(caplog) == []
+
+
+def test_networkidle_and_full_page_that_never_come_are_captured_too(make_client, site, free_key):
+    client = make_client(capture_timeout_s=14)
+    for extra in ({"wait_until": "networkidle"}, {"full_page": "true"}):
+        r = client.get("/v1/screenshot", params={"url": site.url("/stuck"), **extra}, headers=auth(free_key))
+        assert r.status_code == 200, (extra, r.text)
+        assert r.headers["x-calotype-load"] == "incomplete", extra
+
+
+def test_a_page_that_loads_has_no_load_header(make_client, site, free_key):
+    client = make_client(capture_timeout_s=14)
+    for wait_until in ("load", "networkidle", "domcontentloaded", "commit"):
+        r = client.get("/v1/screenshot", params={"url": site.url("/"), "wait_until": wait_until}, headers=auth(free_key))
+        assert r.status_code == 200, r.text
+        assert "x-calotype-load" not in r.headers, wait_until
+
+
+def test_the_mcp_tool_says_when_the_page_had_not_finished_loading(make_client, site, free_key):
+    from .test_remote_mcp import call, tool_result
+
+    client = make_client(capture_timeout_s=14)
+    result = tool_result(call(client, free_key, {"url": site.url("/stuck"), "width": 400}))
+    assert result["isError"] is False, result
+    assert "The page had not finished loading when it was captured, so parts may be missing" in result["content"][1]["text"]
+    result = tool_result(call(client, free_key, {"url": site.url("/"), "width": 400}))
+    assert "finished loading" not in result["content"][1]["text"]
+
+
+def test_a_page_that_never_starts_to_arrive_is_a_504_before_the_limit(make_client, site, free_key, store, caplog):
+    client = make_client(capture_timeout_s=14)
+    r = client.get("/v1/screenshot", params={"url": site.url("/never")}, headers=auth(free_key))
+    assert r.status_code == 504, r.text
+    assert r.json()["error"]["code"] == "timeout"
+    assert "did not start sending the page within 8 seconds" in r.json()["error"]["message"]
+    assert 7 < r.elapsed.total_seconds() < 12
+    assert store.get_usage(store.get_key(free_key).id, current_month()) == 0
+    assert _never_retrieved(caplog) == []
+
+
+def test_a_blank_page_that_never_reaches_domcontentloaded_is_a_504_not_a_blank_image(make_client, site, free_key, store):
+    client = make_client(capture_timeout_s=14)
+    r = client.get("/v1/screenshot", params={"url": site.url("/stuck-head")}, headers=auth(free_key))
+    assert r.status_code == 504, r.text
+    assert "did not show anything" in r.json()["error"]["message"]
+    assert store.get_usage(store.get_key(free_key).id, current_month()) == 0
+
+
+@pytest.fixture
+def blackhole():
+    with Blackhole() as b:
+        yield b
+
+
+@pytest.fixture
+def unreachable_client(settings, store, site, blackhole, monkeypatch):
+    """A client whose policy lets ``unreachable.example`` through to two addresses that never connect.
+
+    One refuses (127.0.0.2, where nothing listens) and one drops the connection attempt (the
+    blackhole on 127.0.0.1), the two ways a site that turns cloud servers away behaves.
+    """
+    from calotype import egress
+
+    monkeypatch.setattr(egress, "CONNECT_TIMEOUT_S", 2.0)
+
+    async def resolver(host, port):
+        import ipaddress
+
+        if host == "unreachable.example":
+            return [ipaddress.ip_address("127.0.0.2"), ipaddress.ip_address("127.0.0.1")]
+        return await fake_resolver(host, port)
+
+    exceptions = {("127.0.0.1", site.port), ("127.0.0.1", blackhole.port), ("127.0.0.2", blackhole.port)}
+    policy = AddressPolicy(resolver=resolver, exceptions=frozenset(exceptions))
+    app = create_app(settings, policy=policy, storage=store, renderer=Renderer(policy))
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_a_host_that_accepts_no_connection_fails_fast_and_says_so(unreachable_client, blackhole, free_key, store, scheme):
+    from calotype.capture import UNREACHABLE_MESSAGE
+
+    url = f"{scheme}://unreachable.example:{blackhole.port}/"
+    r = unreachable_client.get("/v1/screenshot", params={"url": url}, headers=auth(free_key))
+    assert r.status_code == 422, r.text
+    err = r.json()["error"]
+    assert (err["code"], err["message"]) == ("target_unreachable", UNREACHABLE_MESSAGE)
+    # One connect timeout (2 s here), not one per address, and Chromium does not try the tunnel again.
+    assert r.elapsed.total_seconds() < 4.5
+    assert store.get_usage(store.get_key(free_key).id, current_month()) == 0
+
+
+def test_a_subresource_host_that_accepts_no_connection_does_not_fail_the_capture(
+    unreachable_client, site, blackhole, free_key
+):
+    site.routes["/with-dead-image"] = html(
+        f"<!doctype html><body style='margin:0;background:#00f'><img src='http://unreachable.example:{blackhole.port}/a.png'>"
+        f"<script src='https://unreachable.example:{blackhole.port}/a.js'></script></body>"
+    )
+    r = unreachable_client.get("/v1/screenshot", params={"url": site.url("/with-dead-image")}, headers=auth(free_key))
+    assert r.status_code == 200, r.text
+    assert "x-calotype-load" not in r.headers

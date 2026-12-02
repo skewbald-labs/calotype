@@ -9,7 +9,11 @@ redirects, images, scripts, fetch/XHR, WebSockets, iframes, popups) the proxy:
 - resolves the host itself and refuses it if any address is private,
   loopback, link-local, metadata or otherwise not public,
 - connects to the exact address it checked, so a DNS answer cannot change
-  between the check and the connection (DNS rebinding),
+  between the check and the connection (DNS rebinding); a host with several
+  addresses is tried on all of them at once, staggered (happy eyeballs), and
+  the first to connect wins, so one dead address does not cost a full timeout,
+- answers 502 with ``X-Calotype-Unreachable: 1`` when no address of a host
+  accepts a connection, and 403 when the host is refused by the policy,
 - counts the bytes coming back and cuts the session off at a byte cap.
 
 Plain HTTP requests are forwarded with ``Connection: close`` so every request
@@ -29,7 +33,18 @@ from .ssrf import AddressPolicy, BlockedTarget, normalize_host, parse_ip_literal
 log = logging.getLogger("calotype.egress")
 
 MAX_HEADER_BYTES = 32 * 1024
-CONNECT_TIMEOUT_S = 10.0
+# How long one host gets to accept a TCP connection, across all its addresses. A healthy host
+# connects in well under a second, and one that loses three SYNs in a row still connects in
+# about 7 s (Linux resends at 1, 3 and 7 s); a host that drops cloud traffic never does. 8 s keeps
+# an unreachable page's whole answer near 10 s, inside the capture's 30 s, instead of 10 s per
+# address one after another.
+CONNECT_TIMEOUT_S = 8.0
+# Happy eyeballs (RFC 8305): the next address is tried this long after the one before, or at once
+# when the one before fails, while the earlier attempts go on.
+CONNECT_STAGGER_S = 0.25
+# How long a plain-HTTP host has to start its response once connected.
+RESPONSE_HEAD_TIMEOUT_S = 30.0
+UNREACHABLE_HEADER = "X-Calotype-Unreachable"
 _HOP_BY_HOP = {"proxy-authorization", "proxy-connection", "connection", "keep-alive", "te", "trailer", "upgrade"}
 
 
@@ -40,6 +55,8 @@ class EgressSession:
     bytes_in: int = 0
     exceeded: bool = False
     blocked_hosts: list[str] = field(default_factory=list)
+    # Hosts that passed the policy but where no address accepted a connection in time.
+    unreachable_hosts: list[str] = field(default_factory=list)
     requests: int = 0
     server: asyncio.base_events.Server | None = None
     port: int = 0
@@ -120,6 +137,10 @@ class EgressSession:
             if upstream is None:
                 await _respond(writer, 403, "Forbidden")
                 return
+            if upstream is _UNREACHABLE:
+                # Chromium reports net::ERR_TUNNEL_CONNECTION_FAILED and does not retry.
+                await _respond(writer, 502, "Bad Gateway", f"{UNREACHABLE_HEADER}: 1\r\n")
+                return
             up_reader, up_writer = upstream
             writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await writer.drain()
@@ -140,6 +161,9 @@ class EgressSession:
         if upstream is None:
             await _respond(writer, 403, "Forbidden", "X-Calotype-Blocked: 1\r\n")
             return
+        if upstream is _UNREACHABLE:
+            await _respond(writer, 502, "Bad Gateway", f"{UNREACHABLE_HEADER}: 1\r\n")
+            return
         up_reader, up_writer = upstream
         path = parts.path or "/"
         if parts.query:
@@ -156,7 +180,7 @@ class EgressSession:
         # Rewrite the response head so the browser closes this connection after
         # one response and never reuses it for a request to another host.
         try:
-            resp_head = await asyncio.wait_for(up_reader.readuntil(b"\r\n\r\n"), CONNECT_TIMEOUT_S * 3)
+            resp_head = await asyncio.wait_for(up_reader.readuntil(b"\r\n\r\n"), RESPONSE_HEAD_TIMEOUT_S)
         except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError):
             up_writer.close()
             return
@@ -172,6 +196,11 @@ class EgressSession:
         await self._pipe(reader, writer, up_reader, up_writer)
 
     async def _open_checked(self, host: str, port: int):
+        """Connect to ``host`` at an address the policy allows.
+
+        Returns ``(reader, writer)``; None when the policy refuses the host; ``_UNREACHABLE``
+        when no address accepted a connection within ``CONNECT_TIMEOUT_S``.
+        """
         try:
             host = normalize_host(host)
             if parse_ip_literal(host) is not None:
@@ -181,14 +210,12 @@ class EgressSession:
             self.blocked_hosts.append(host)
             log.info("egress refused", extra={"fields": {"host": host, "port": port, "reason": e.code}})
             return None
-        last_err: Exception | None = None
-        for ip in ips:
-            try:
-                return await asyncio.wait_for(asyncio.open_connection(str(ip), port), CONNECT_TIMEOUT_S)
-            except (OSError, asyncio.TimeoutError) as e:
-                last_err = e
-        log.debug("egress connect failed: %s", type(last_err).__name__ if last_err else "none")
-        return None
+        upstream = await connect_first([str(ip) for ip in ips], port)
+        if upstream is None:
+            if host not in self.unreachable_hosts:
+                self.unreachable_hosts.append(host)
+            return _UNREACHABLE
+        return upstream
 
     async def _pipe(self, c_reader, c_writer, u_reader, u_writer) -> None:
         async def upstream_to_client():
@@ -229,6 +256,77 @@ class EgressSession:
             self._writers.discard(u_writer)
             with contextlib.suppress(Exception):
                 u_writer.close()
+
+
+_UNREACHABLE = object()
+
+
+def _interleave(ips: list[str]) -> list[str]:
+    """Alternate address families, starting with the resolver's first (RFC 8305, section 4)."""
+    if not ips:
+        return []
+    first_v6 = ":" in ips[0]
+    a = [ip for ip in ips if (":" in ip) == first_v6]
+    b = [ip for ip in ips if (":" in ip) != first_v6]
+    out: list[str] = []
+    for i in range(max(len(a), len(b))):
+        out += a[i : i + 1] + b[i : i + 1]
+    return out
+
+
+async def connect_first(
+    ips: list[str], port: int, *, timeout_s: float | None = None, stagger_s: float | None = None
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter] | None:
+    """Open a TCP connection to the first of ``ips`` that accepts one, or None.
+
+    Only the addresses given are dialled, each exactly as given: the caller has already checked
+    them. Attempts start ``stagger_s`` apart (at once after a failure) and run side by side; the
+    first to connect wins and the rest are cancelled or closed. All of it ends at ``timeout_s``.
+    """
+    timeout_s = CONNECT_TIMEOUT_S if timeout_s is None else timeout_s
+    stagger_s = CONNECT_STAGGER_S if stagger_s is None else stagger_s
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    queue = _interleave(list(ips))
+    attempts: set[asyncio.Task] = set()
+    winner = None
+    last_err: BaseException | None = None
+    next_start = loop.time()
+    try:
+        while winner is None:
+            now = loop.time()
+            if queue and (not attempts or now >= next_start):
+                attempts.add(asyncio.ensure_future(asyncio.open_connection(queue.pop(0), port)))
+                next_start = now + stagger_s
+            left = deadline - now
+            if left <= 0 or not attempts:
+                break
+            wait_s = min(left, max(0.0, next_start - now)) if queue else left
+            done, _ = await asyncio.wait(attempts, timeout=wait_s, return_when=asyncio.FIRST_COMPLETED)
+            for t in done:
+                attempts.discard(t)
+                if t.exception() is None:
+                    if winner is None:
+                        winner = t.result()
+                    else:
+                        _close(t.result())
+                else:
+                    last_err = t.exception()
+                    next_start = loop.time()  # a failure: try the next address now
+    finally:
+        for t in attempts:
+            t.cancel()
+        for r in await asyncio.gather(*attempts, return_exceptions=True):
+            if isinstance(r, tuple):
+                _close(r)
+    if winner is None:
+        log.debug("egress connect failed: %s", type(last_err).__name__ if last_err else "timeout")
+    return winner
+
+
+def _close(conn) -> None:
+    with contextlib.suppress(Exception):
+        conn[1].close()
 
 
 def _split_host_port(target: str) -> tuple[str | None, int]:

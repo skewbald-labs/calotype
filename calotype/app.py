@@ -441,6 +441,7 @@ def create_app(
             target_status=result.target_status,
             blocked_requests=result.blocked_requests,
             truncated=result.truncated,
+            load="incomplete" if result.incomplete else "complete",
         )
         upgrade = ""
         if used >= NEAR_LIMIT * plan.monthly_quota:
@@ -501,6 +502,10 @@ def create_app(
             headers["X-Calotype-Scroll-Y"] = str(result.meta["scroll_y"])
         if result.truncated:
             headers["X-Calotype-Truncated"] = "1"
+        if result.incomplete:
+            # The page had not finished loading (wait_until) when the load budget ran out, and was
+            # captured as it stood. Left out when it had.
+            headers["X-Calotype-Load"] = "incomplete"
         if shot.credits is not None:
             headers["X-Calotype-Credits"] = str(shot.credits)
         return Response(content=result.image, media_type=result.content_type, headers=headers)
