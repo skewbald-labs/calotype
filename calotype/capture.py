@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import logging
 import time
@@ -63,6 +64,9 @@ class CaptureResult:
     # True when the page had not reached the requested wait_until state by the load budget
     # (LOAD_RESERVE_S) and was captured as it stood. Sent as X-Calotype-Load: incomplete.
     incomplete: bool = False
+    # True when the image is one flat colour, still, after the extra wait for a blank page
+    # (BLANK_WAIT_S). Sent as X-Calotype-Blank: 1.
+    blank: bool = False
 
 
 # Said when no address of the page's host would accept a connection (egress.py).
@@ -87,6 +91,27 @@ LOAD_RESERVE_S = SCROLL_BUDGET_S + SCROLL_RESERVE_S
 # screenshot's reserve is left: at 24 s of 30, a 504. A committed page whose DOMContentLoaded has
 # not come by the load budget gets the same time for it.
 COMMIT_RESERVE_S = SCROLL_RESERVE_S
+
+# A page that comes out blank (Renderer._capture). Some pages, client-rendered ones above all, draw
+# nothing until well after load: their DOM is all there, and even reports a contentful paint, while
+# the screen is still one flat colour. So the check looks at pixels, not the DOM, and at the image
+# itself: blank when every pixel is within BLANK_TOLERANCE of every other. A flat image compresses
+# to under 7 bytes per 1,000 pixels in PNG or JPEG, so any image over BLANK_MAX_BYTES_PER_PX is
+# drawn without being decoded; that is nearly every page, at no cost, and the rest cost a decode of
+# about 10 ms at 1280x800. A blank page then gets up to BLANK_WAIT_S more to draw, checked every
+# BLANK_POLL_S with a screenshot about BLANK_PROBE_WIDTH px wide; once it draws, up to
+# BLANK_SETTLE_S of that for its images to arrive (network idle), and it is captured again.
+# 5 s: a page that draws after load does so within about 1 s on a desktop and 2 to 3 s on a busy
+# server; one still blank after 5 s is usually waiting for a sign-in or will not draw for a headless
+# browser at all. The wait never takes the screenshot's reserve (SCROLL_RESERVE_S), and fits whole
+# after a page stopped at the load budget (12 s left, 6 s of them reserved).
+BLANK_WAIT_S = 5.0
+BLANK_POLL_S = 0.25
+BLANK_SETTLE_S = 2.0
+BLANK_TOLERANCE = 3
+BLANK_MAX_BYTES_PER_PX = 0.02
+BLANK_PROBE_WIDTH = 160
+BLANK_PROBE_TIMEOUT_S = 2.0
 _SCROLL_THROUGH_JS = """async ({step, pause, maxY, budget}) => {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const height = () => Math.max(document.documentElement ? document.documentElement.scrollHeight : 0,
@@ -306,6 +331,22 @@ class Renderer:
             if not params.full_page and scroll_y is None:
                 scroll_y = await self._scroll_position(page)
             image = await self._screenshot(page, params, page_height)
+            blank = await asyncio.to_thread(_is_blank, image)
+            if blank and params.wait_until != "commit" and await self._wait_until_drawn(page, deadline):
+                # It has drawn since: re-apply full-page scroll or scroll_y in case the content
+                # mounted after load, then capture it again. A commit capture asked for the
+                # earliest moment and is not held back.
+                if params.full_page:
+                    await self._scroll_through(page, params, deadline)
+                elif params.scroll_y:
+                    scroll_y = await self._scroll_to(page, params, deadline)
+                else:
+                    scroll_y = await self._scroll_position(page)
+                page_height = await self._page_height(page)
+                image = await self._screenshot(page, params, page_height)
+                blank = await asyncio.to_thread(_is_blank, image)
+            if params.format == "webp":
+                image = await asyncio.to_thread(_to_webp, image, params.effective_quality() or 80)
             return CaptureResult(
                 image=image,
                 content_type=CONTENT_TYPES[params.format],
@@ -320,6 +361,7 @@ class Renderer:
                 meta={"egress_bytes": session.bytes_in, "page_height": page_height, "scroll_y": scroll_y},
                 final_url=page.url,
                 incomplete=incomplete,
+                blank=blank,
             )
         finally:
             if context is not None:
@@ -386,6 +428,39 @@ class Renderer:
         if isinstance(e, PlaywrightTimeoutError) or "Timeout" in str(e).split("\n", 1)[0]:
             return CaptureError(504, "timeout", "The page did not load in time.")
         return CaptureError(422, "target_unreachable", _short_nav_error(str(e)))
+
+    async def _wait_until_drawn(self, page, deadline: float) -> bool:
+        """Give a page that came out blank up to BLANK_WAIT_S to draw; return True if it did.
+
+        Checked every BLANK_POLL_S with a small screenshot of the screen (_looks_blank). Never runs
+        into the screenshot's reserve. Best effort: a check that fails ends the wait.
+        """
+        until = min(time.monotonic() + BLANK_WAIT_S, deadline - SCROLL_RESERVE_S)
+        if until <= time.monotonic():
+            return False
+        cdp = None
+        try:
+            cdp = await page.context.new_cdp_session(page)
+            while time.monotonic() < until:
+                await asyncio.sleep(max(0.0, min(BLANK_POLL_S, until - time.monotonic())))
+                if not await _looks_blank(cdp):
+                    # It has started to draw: give the images it has asked for a moment.
+                    settle = min(BLANK_SETTLE_S, until - time.monotonic())
+                    if settle > 0.1:
+                        try:
+                            await page.wait_for_load_state("networkidle", timeout=int(settle * 1000))
+                        except (PlaywrightError, asyncio.TimeoutError):
+                            pass
+                    return True
+            return False
+        except (PlaywrightError, asyncio.TimeoutError, OSError, KeyError, ValueError):
+            return False
+        finally:
+            if cdp is not None:
+                try:
+                    await cdp.detach()
+                except PlaywrightError:
+                    pass
 
     def _plainly_blocked(self, host: str, url: str) -> bool:
         """Cheap check in the router; the proxy does the full check with DNS."""
@@ -475,6 +550,7 @@ class Renderer:
             return None
 
     async def _screenshot(self, page, params: ScreenshotParams, page_height: int | None = None) -> bytes:
+        """The PNG or JPEG screenshot; a WebP is converted from the PNG afterwards."""
         kind = "jpeg" if params.format == "jpeg" else "png"
         kwargs: dict = {"type": kind, "animations": "disabled", "caret": "hide"}
         if kind == "jpeg":
@@ -485,10 +561,7 @@ class Renderer:
             cap = params.full_page_height_cap()
             if int(height or 0) > cap:
                 kwargs["clip"] = {"x": 0, "y": 0, "width": params.width, "height": cap}
-        data = await page.screenshot(**kwargs)
-        if params.format == "webp":
-            data = await asyncio.to_thread(_to_webp, data, params.effective_quality() or 80)
-        return data
+        return await page.screenshot(**kwargs)
 
 
 def _ms_until(t: float) -> int:
@@ -543,6 +616,57 @@ async def _has_content(page) -> bool:
         ))
     except (PlaywrightError, asyncio.TimeoutError):
         return False
+
+
+def _is_blank(image: bytes) -> bool:
+    """Whether a PNG or JPEG screenshot is one flat colour (see BLANK_TOLERANCE).
+
+    Anything over BLANK_MAX_BYTES_PER_PX is too varied to be flat and is not decoded. An image
+    that cannot be read counts as drawn.
+    """
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(image)) as im:
+            width, height = im.size
+            if len(image) > 1024 + width * height * BLANK_MAX_BYTES_PER_PX:
+                return False
+            return _flat(im)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return False
+
+
+def _flat(im) -> bool:
+    return all(hi - lo <= BLANK_TOLERANCE for lo, hi in im.convert("RGB").getextrema())
+
+
+async def _looks_blank(cdp) -> bool:
+    """Whether the screen is one flat colour now, from a screenshot about BLANK_PROBE_WIDTH px wide.
+
+    Taken through CDP rather than page.screenshot, which would first wait for web fonts. The clip
+    is the visual viewport where it stands (a clip outside it comes back white). Downscaled, a line
+    of small text still leaves pixels far from the background, so only a screen with nothing on it
+    passes as blank. Costs about 30 ms on a simple page, one frame on a busy one.
+    """
+    from PIL import Image
+
+    async def send(method: str, args: dict | None = None) -> dict:
+        return await asyncio.wait_for(cdp.send(method, args or {}), BLANK_PROBE_TIMEOUT_S)
+
+    view = (await send("Page.getLayoutMetrics"))["cssVisualViewport"]
+    width, height = view["clientWidth"], view["clientHeight"]
+    shot = await send(
+        "Page.captureScreenshot",
+        {
+            "format": "png",
+            "optimizeForSpeed": True,
+            "captureBeyondViewport": False,
+            "clip": {"x": view["pageX"], "y": view["pageY"], "width": width, "height": height,
+                     "scale": min(1.0, BLANK_PROBE_WIDTH / max(1, width))},
+        },
+    )
+    with Image.open(io.BytesIO(base64.b64decode(shot["data"]))) as im:
+        return _flat(im)
 
 
 def _to_webp(png: bytes, quality: int) -> bytes:

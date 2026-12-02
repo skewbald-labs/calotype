@@ -447,6 +447,11 @@ def _summary(shot: Any) -> str:
         text += " The page passed the 50 MB download limit; the image shows what had loaded by then."
     if getattr(result, "incomplete", False):
         text += " The page had not finished loading when it was captured, so parts may be missing; calling again may help."
+    if getattr(result, "blank", False):
+        text += (
+            " The page looked blank (one flat colour) when it was captured, even after a few seconds more;"
+            " it may draw its content later or only for a signed-in visitor. Calling again with delay_ms may help."
+        )
     meta = result.meta or {}
     text += below_the_fold(params, meta.get("page_height"), meta.get("scroll_y"))
     text += f" This key has used {shot.used} of {shot.limit} screenshots this month."

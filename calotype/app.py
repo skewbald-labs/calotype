@@ -442,6 +442,7 @@ def create_app(
             blocked_requests=result.blocked_requests,
             truncated=result.truncated,
             load="incomplete" if result.incomplete else "complete",
+            blank=result.blank,
         )
         upgrade = ""
         if used >= NEAR_LIMIT * plan.monthly_quota:
@@ -506,6 +507,10 @@ def create_app(
             # The page had not finished loading (wait_until) when the load budget ran out, and was
             # captured as it stood. Left out when it had.
             headers["X-Calotype-Load"] = "incomplete"
+        if result.blank:
+            # The image is one flat colour: the page had drawn nothing, even after a few seconds more.
+            # Returned and counted all the same (a blank page can be the real page). Left out otherwise.
+            headers["X-Calotype-Blank"] = "1"
         if shot.credits is not None:
             headers["X-Calotype-Credits"] = str(shot.credits)
         return Response(content=result.image, media_type=result.content_type, headers=headers)

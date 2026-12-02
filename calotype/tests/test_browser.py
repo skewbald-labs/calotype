@@ -31,6 +31,14 @@ def html(body: str):
     return lambda _s: (200, {"Content-Type": "text/html; charset=utf-8"}, body.encode())
 
 
+def late_data(_s):
+    """The content /late-fetch asks for, answered after 1.5 s."""
+    import time
+
+    time.sleep(1.5)
+    return 200, {"Content-Type": "text/html; charset=utf-8"}, b"<div style='height:2000px;background:#00f'><h1>Content</h1></div>"
+
+
 @pytest.fixture
 def canary():
     with LocalServer() as s:
@@ -46,12 +54,14 @@ def site(canary):
             "@media (prefers-color-scheme: dark){html,body{background:#0000ff}}</style></head>"
             "<body><h1>Calotype test page</h1></body></html>"
         ),
-        "/tall": html("<!doctype html><body style='margin:0'><div style='height:30000px;background:#0f0'></div></body>"),
+        # The flat test pages carry a small label at their top left, so they are not blank images
+        # (which would get the extra wait for a page that has not drawn): pixels are checked elsewhere.
+        "/tall": html("<!doctype html><body style='margin:0'><div style='height:30000px;background:#0f0'>tall</div></body>"),
         # Sections that stay invisible until they scroll into view, as many marketing pages do.
         "/reveal": html(
             "<!doctype html><style>body{margin:0;background:#fff}"
             ".s{height:900px;opacity:0;transition:opacity 2s;background:#00f}.s.in{opacity:1}</style>"
-            "<body><div style='height:900px'></div><div class='s'></div><div class='s'></div><div class='s'></div>"
+            "<body><div style='height:900px'>reveal</div><div class='s'></div><div class='s'></div><div class='s'></div>"
             "<script>const o=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting)e.target.classList.add('in')}),"
             "{threshold:0.1});document.querySelectorAll('.s').forEach(e=>o.observe(e));</script></body>"
         ),
@@ -60,21 +70,21 @@ def site(canary):
         "/bands": html(
             "<!doctype html><style>body{margin:0;background:#fff}div{height:800px}"
             ".r{opacity:0;transition:opacity 2s}.r.in{opacity:1}</style><body>"
-            "<div style='background:#f00'></div><div class='r' style='background:#00f'></div>"
-            "<div style='background:#0f0'></div><div style='background:#ff0'></div><div style='background:#0ff'></div>"
+            "<div style='background:#f00'>1</div><div class='r' style='background:#00f'>2</div>"
+            "<div style='background:#0f0'>3</div><div style='background:#ff0'>4</div><div style='background:#0ff'>5</div>"
             "<script>const o=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting)e.target.classList.add('in')}),"
             "{threshold:0.1});document.querySelectorAll('.r').forEach(e=>o.observe(e));</script></body>"
         ),
-        "/short": html("<!doctype html><body style='margin:0;background:#f0f'><div style='height:300px'></div></body>"),
+        "/short": html("<!doctype html><body style='margin:0;background:#f0f'><div style='height:300px'>short</div></body>"),
         # A page that grows every time it is scrolled: the scroll pass must not run on.
         "/endless": html(
-            "<!doctype html><body style='margin:0;background:#fff'><div style='height:1200px'></div>"
+            "<!doctype html><body style='margin:0;background:#fff'><div style='height:1200px'>endless</div>"
             "<script>addEventListener('scroll',()=>{const d=document.createElement('div');"
             "d.style.height='1500px';document.body.appendChild(d)});</script></body>"
         ),
         # A page that tries to reach loopback every way a page can.
         "/ssrf": html(
-            f"""<!doctype html><body style="background:#fff">
+            f"""<!doctype html><body style="background:#fff"><p>ssrf</p>
             <img src="http://127.0.0.1:{c}/img">
             <img src="http://localhost:{c}/img-localhost">
             <img src="http://[::1]:{c}/img-v6">
@@ -99,6 +109,33 @@ def site(canary):
         ),
         # The same, waiting on a script in the head: the page stays blank until DOMContentLoaded.
         "/stuck-head": html("<!doctype html><head><script src='/never.js'></script></head><body></body>"),
+        # Pages that draw nothing at load. /late-reveal has all its content in the DOM but keeps it
+        # under a white cover until 1.5 s after load, as some client-rendered pages do; /late-fetch is
+        # an empty shell that fetches its content after load (the server takes 1.5 s to answer);
+        # /never-draws stays white.
+        "/late-reveal": html(
+            "<!doctype html><style>body{margin:0;background:#fff}#c{position:fixed;inset:0;background:#fff;"
+            "pointer-events:none}</style><body><div style='height:2000px;background:#00f'><h1>Content</h1></div>"
+            "<div id='c'></div><script>addEventListener('load',()=>setTimeout(()=>"
+            "document.getElementById('c').remove(),1500))</script></body>"
+        ),
+        "/late-fetch": html(
+            "<!doctype html><body style='margin:0;background:#fff'><div id='app'></div><script>"
+            "addEventListener('load',()=>fetch('/late-data').then(r=>r.text()).then(t=>{"
+            "document.getElementById('app').innerHTML=t}))</script></body>"
+        ),
+        "/late-data": late_data,
+        "/late-mount": html(
+            "<!doctype html><body style='margin:0;background:#fff'><div id='app'></div><script>"
+            "addEventListener('load',()=>setTimeout(()=>{"
+            "document.getElementById('app').innerHTML="
+            "'<div style=\"height:300px;background:#00f\"><h1>Top</h1></div>"
+            "<div style=\"height:1700px;background:#0a0\"><h2>Below</h2></div>'},1500))</script></body>"
+        ),
+        "/never-draws": html(
+            "<!doctype html><body style='margin:0;background:#fff'><div id='app'></div>"
+            "<script>window.app = 'waiting for a sign-in that never comes'</script></body>"
+        ),
         "/never.png": hang,
         "/never.js": hang,
         "/never": hang,
@@ -450,6 +487,103 @@ def test_a_blank_page_that_never_reaches_domcontentloaded_is_a_504_not_a_blank_i
     assert r.status_code == 504, r.text
     assert "did not show anything" in r.json()["error"]["message"]
     assert store.get_usage(store.get_key(free_key).id, current_month()) == 0
+
+
+# --- pages that draw nothing at first ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["/late-reveal", "/late-fetch"])
+def test_a_page_that_draws_after_load_gets_a_short_wait_and_is_captured_drawn(make_client, site, free_key, path):
+    from calotype.capture import BLANK_WAIT_S
+
+    client = make_client()
+    r = client.get("/v1/screenshot", params={"url": site.url(path), "width": 400, "height": 300}, headers=auth(free_key))
+    assert r.status_code == 200, r.text
+    assert "x-calotype-blank" not in r.headers
+    assert _pixels(r, (200, 200)) == ((400, 300), [(0, 0, 255)])  # drawn, not the white it showed at load
+    # It waited for the page to draw (1.5 s after load), and not the whole of the extra wait.
+    assert 1.5 < int(r.headers["x-calotype-duration-ms"]) / 1000 < 1.5 + BLANK_WAIT_S
+
+
+def test_scroll_y_is_reapplied_when_a_late_mounting_page_draws(make_client, site, free_key):
+    client = make_client()
+    r = client.get(
+        "/v1/screenshot",
+        params={"url": site.url("/late-mount"), "width": 400, "height": 300, "scroll_y": 300},
+        headers=auth(free_key),
+    )
+    assert r.status_code == 200, r.text
+    assert "x-calotype-blank" not in r.headers
+    assert int(r.headers["x-calotype-page-height"]) >= 2000
+    assert int(r.headers["x-calotype-scroll-y"]) == 300
+    assert _pixels(r, (200, 200)) == ((400, 300), [(0, 170, 0)])
+
+
+def test_a_page_that_never_draws_is_returned_blank_and_says_so(make_client, site, free_key, store):
+    from calotype.capture import BLANK_WAIT_S
+
+    from .test_remote_mcp import call, tool_result
+
+    client = make_client(capture_timeout_s=14)
+    for params in ({}, {"format": "jpeg"}, {"format": "webp"}, {"full_page": "true"}, {"scroll_y": 500}):
+        r = client.get(
+            "/v1/screenshot", params={"url": site.url("/never-draws"), "width": 400, "height": 300, **params},
+            headers=auth(free_key),
+        )
+        assert r.status_code == 200, (params, r.text)
+        assert r.headers["x-calotype-blank"] == "1", params
+        size, (px,) = _pixels(r, (200, 150))
+        assert size == (400, 300) and min(px) > 250, params  # the image, white, is returned
+        # It got the extra wait, and no more: well inside the capture's limit.
+        assert BLANK_WAIT_S - 0.5 < int(r.headers["x-calotype-duration-ms"]) / 1000 < BLANK_WAIT_S + 3, params
+    # A blank page can be the real page: it counts like any other screenshot.
+    assert store.get_usage(store.get_key(free_key).id, current_month()) == 5
+
+    result = tool_result(call(client, free_key, {"url": site.url("/never-draws"), "width": 400}))
+    assert result["isError"] is False, result
+    assert "The page looked blank (one flat colour) when it was captured" in result["content"][1]["text"]
+    result = tool_result(call(client, free_key, {"url": site.url("/"), "width": 400}))
+    assert "blank" not in result["content"][1]["text"]
+
+
+def test_a_commit_capture_of_a_blank_page_says_so_without_waiting(make_client, site, free_key):
+    client = make_client()
+    r = client.get(
+        "/v1/screenshot", params={"url": site.url("/never-draws"), "width": 400, "height": 300, "wait_until": "commit"},
+        headers=auth(free_key),
+    )
+    assert r.status_code == 200, r.text
+    assert r.headers["x-calotype-blank"] == "1"
+    assert int(r.headers["x-calotype-duration-ms"]) < 2000
+
+
+def test_a_page_that_is_drawn_gets_no_extra_wait(make_client, site, free_key):
+    client = make_client()
+    for params in ({}, {"format": "jpeg"}, {"full_page": "true"}, {"device_scale_factor": 2}):
+        r = client.get(
+            "/v1/screenshot", params={"url": site.url("/"), "width": 400, "height": 300, **params}, headers=auth(free_key)
+        )
+        assert r.status_code == 200, r.text
+        assert "x-calotype-blank" not in r.headers, params
+        assert int(r.headers["x-calotype-duration-ms"]) < 1000, params
+
+
+def test_the_blank_check_reads_pixels_and_skips_images_too_varied_to_be_flat():
+    from calotype.capture import _is_blank
+
+    def encoded(im, fmt, **kw):
+        out = io.BytesIO()
+        im.save(out, format=fmt, **kw)
+        return out.getvalue()
+
+    flat = Image.new("RGB", (1280, 800), (18, 52, 86))
+    assert _is_blank(encoded(flat, "PNG")) and _is_blank(encoded(flat, "JPEG", quality=90))
+    dot = flat.copy()
+    dot.putpixel((640, 400), (0, 0, 0))  # one pixel is enough to be drawn
+    assert not _is_blank(encoded(dot, "PNG"))
+    noisy = Image.effect_noise((1280, 800), 50).convert("RGB")  # far over the size a flat image can be
+    assert not _is_blank(encoded(noisy, "PNG"))
+    assert not _is_blank(b"not an image")
 
 
 @pytest.fixture
