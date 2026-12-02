@@ -587,6 +587,14 @@ def test_home_carries_the_button_near_its_curl_line(web, path, before):
     assert "form.getkey input[name=\"ref\"]" in doc and "if (!el.value) el.value = ref;" in doc
 
 
+def test_layout_script_carries_ref_across_own_links_without_storing_it(web):
+    doc = web.get("/").text
+    assert 'querySelectorAll("a[href]")' in doc and 'u.searchParams.has("ref")' in doc
+    assert 'u.origin !== location.origin' in doc and 'h.charAt(0) === "#"' in doc
+    assert "localStorage" not in doc and "sessionStorage" not in doc and "document.cookie" not in doc
+    assert "host name of the page that linked" in web.get("/privacy").text
+
+
 def test_the_try_result_carries_the_button_tagged_try(web, sqlite_store):
     r = web.post("/try", data={"url": "https://example.com"})
     assert r.status_code == 200 and "data:image/jpeg;base64," in r.text

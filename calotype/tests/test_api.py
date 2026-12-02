@@ -443,6 +443,54 @@ def test_request_lines_name_the_software_and_never_the_user_agent(client, free_k
         assert leak not in text, leak
 
 
+@pytest.mark.parametrize(
+    "referer, host",
+    [
+        ("https://mcp.so/servers/x?utm=1#top", "mcp.so"),
+        ("HTTP://User:Pw@MCPServers.org:8443/a/b", "mcpservers.org"),
+        ("https://calotype.dev/pricing", "self"),
+        ("https://www.calotype.dev/", "self"),
+        ("garbage", None),
+        ("javascript://evil.example/%0aalert(1)", None),
+        ("https://", None),
+        ("https://exa mple.com/", None),
+        ("https://cal_abcdefghij1234.example/", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_referrer_host(referer, host):
+    from calotype.logs import referrer_host
+
+    assert referrer_host(referer, "/", "GET", ("calotype.dev", "www.calotype.dev")) == host
+
+
+def test_referrer_host_is_for_get_page_views_only_and_capped():
+    from calotype.logs import REFERRER_MAX, referrer_host
+
+    ref = "https://mcp.so/x"
+    for path in ("/mcp", "/v1/screenshot", "/oauth/token", "/health", "/sitemap.xml", "/.well-known/x"):
+        assert referrer_host(ref, path, "GET") is None, path
+    assert referrer_host(ref, "/pricing", "POST") is None
+    assert referrer_host(ref, "/pricing", "GET") == "mcp.so"
+    assert len(referrer_host("https://" + "a" * 300 + ".com/", "/", "GET")) == REFERRER_MAX
+
+
+def test_request_lines_carry_the_referrer_host_on_page_views_only(client, caplog):
+    caplog.set_level(logging.INFO)
+    full = "https://mcp.so/servers/x?token=abc123"
+    assert client.get("/", headers={"Referer": full}).status_code == 200
+    assert client.get("/pricing", headers={"Referer": "https://calotype.dev/"}).status_code == 200
+    assert client.get("/pricing").status_code == 200
+    client.get("/health", headers={"Referer": full})
+    assert request_lines(caplog, "/")[-1]["referrer_host"] == "mcp.so"
+    pricing = request_lines(caplog, "/pricing")
+    assert pricing[0]["referrer_host"] == "self" and "referrer_host" not in pricing[1]
+    assert "referrer_host" not in request_lines(caplog, "/health")[-1]
+    text = "\n".join(f"{r.getMessage()} {getattr(r, 'fields', '')}" for r in caplog.records)
+    assert "abc123" not in text and "/servers/x" not in text
+
+
 def test_a_request_with_no_user_agent_is_logged_as_none(client, caplog):
     caplog.set_level(logging.INFO)
     # httpx sends its own User-Agent unless the header is removed from the client.

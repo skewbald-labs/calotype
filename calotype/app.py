@@ -42,7 +42,7 @@ from .credits import CreditsProvider, PaymentRefused, PaymentUnconfirmed, credit
 # How the 402's message names each MPP method.
 METHOD_NAMES = {"stripe": "a card through a Stripe shared payment token", "tempo": "USDC on Tempo"}
 from .keypages import BrowserPages, add_key_routes
-from .logs import client_software, log_event, setup_logging
+from .logs import client_software, log_event, referrer_host, setup_logging
 from .oauth import OAuthServer, add_oauth_routes, oauth_enabled
 from .notices import mask_email, normalize_email, notices_enabled, thresholds_at, token_key_id, token_matches
 from .params import ScreenshotParams
@@ -270,9 +270,11 @@ def create_app(
         # Set by remote_mcp.py for an MCP initialize: (name, version) as the client reports them.
         request.state.mcp_client = None
         status = 500
+        response_type = ""
         try:
             response = await call_next(request)
             status = response.status_code
+            response_type = response.headers.get("content-type", "")
             response.headers["X-Request-Id"] = request.state.request_id
             return response
         finally:
@@ -280,6 +282,16 @@ def create_app(
             # The software's name and kind only (logs.client_software), never the User-Agent itself.
             agent, agent_kind = client_software(request.headers.get("user-agent"))
             mcp_client = request.state.mcp_client
+            # Page views only: the host of the Referer, never the header (logs.referrer_host).
+            own_hosts = {"calotype.dev", "www.calotype.dev", (request.url.hostname or "").lower()}
+            if settings.public_url:
+                own_hosts.add((urlsplit(settings.public_url).hostname or "").lower())
+            own_hosts.discard("")
+            ref_host = (
+                referrer_host(request.headers.get("referer"), request.url.path, request.method, tuple(own_hosts))
+                if "text/html" in response_type
+                else None
+            )
             log_event(
                 log,
                 "request",
@@ -292,6 +304,7 @@ def create_app(
                 target=request.state.target,
                 agent=agent,
                 agent_kind=agent_kind,
+                **({"referrer_host": ref_host} if ref_host else {}),
                 **({"mcp_client": mcp_client[0], "mcp_client_version": mcp_client[1]} if mcp_client else {}),
             )
 

@@ -98,6 +98,40 @@ def client_software(user_agent: str | None) -> tuple[str | None, str]:
     return agent, "browser" if lowered.startswith("mozilla/") else "tool"
 
 
+REFERRER_MAX = 60
+_SKIP_PREFIXES = ("/mcp", "/v1/", "/oauth", "/health", "/.well-known")
+_SCHEME_RE = re.compile(r"^(https?)://", re.IGNORECASE)
+_HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
+
+
+def referrer_host(referer: str | None, path: str, method: str, own_hosts: tuple[str, ...] = ()) -> str | None:
+    """The host of the page that linked to this page view, for a request log line.
+
+    Only a GET of an HTML page path (not ``/mcp``, ``/v1/*``, ``/oauth/*``, ``/health``,
+    ``/.well-known/*`` or a file with an extension) is looked at. The ``Referer`` is cut to
+    its host: lower case, no scheme, userinfo, port, path or query, cleaned like
+    ``clean_name`` and cut to ``REFERRER_MAX``. ``self`` for a host in ``own_hosts``;
+    ``None`` for no header, anything that is not an http(s) address, or a host that does
+    not look like one. The header itself is never logged.
+    """
+    if method != "GET" or not referer:
+        return None
+    if path.startswith(_SKIP_PREFIXES) or "." in path.rsplit("/", 1)[-1]:
+        return None
+    text = referer.strip()[: _NAME_SCAN * 4]
+    match = _SCHEME_RE.match(text)
+    if not match or _KEY_RE.search(text):
+        return None
+    authority = re.split(r"[/?#\\]", text[match.end():], maxsplit=1)[0]
+    host = authority.rsplit("@", 1)[-1]
+    host = re.sub(r":\d*$", "", host).strip(".").lower()
+    if not _HOST_RE.match(host):
+        return None
+    if host in own_hosts:
+        return "self"
+    return clean_name(host, REFERRER_MAX)
+
+
 _LEVEL_TO_SEVERITY = {"WARNING": "WARNING", "ERROR": "ERROR", "CRITICAL": "CRITICAL", "INFO": "INFO", "DEBUG": "DEBUG"}
 
 
