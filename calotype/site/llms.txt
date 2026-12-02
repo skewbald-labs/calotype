@@ -16,6 +16,7 @@
 - [MCP server](https://calotype.dev/docs#mcp): the endpoint and the tool
 - [Prepaid credit](https://calotype.dev/docs#credits): `POST /v1/credits` step by step
 - [OpenAPI](https://calotype.dev/openapi.json): the machine-readable API description
+- [Agent skill](https://calotype.dev/SKILL.md): the workflow for an agent, from getting a key to long pages and buying more
 - [Pricing](https://calotype.dev/pricing): plans, what counts, the monthly reset
 - [Numbers](https://calotype.dev/numbers): Calotype's weekly numbers, posted by Skewbald, good or bad
 

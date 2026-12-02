@@ -478,11 +478,43 @@ def llms_txt(site_dir: Path, paid_open: bool = True, oauth_on: bool = False, usd
     return usdc_text(text, usdc_on)
 
 
+SKILL_FILE = "SKILL.md"
+
+
+def skill_md(site_dir: Path, paid_open: bool = True, oauth_on: bool = False, usdc_on: bool = False) -> str:
+    """``/SKILL.md``: Calotype as an agent skill (https://agentskills.io), the workflow an agent follows.
+
+    Stripe's Agentic Directory lists a provider's skill file next to its llms.txt, MCP server and
+    OpenAPI description, and its plugin tells assistants to read those first. Same markers as llms.txt."""
+    text = oauth_text(sale_text((site_dir / SKILL_FILE).read_text(encoding="utf-8"), paid_open), oauth_on)
+    return usdc_text(text, usdc_on)
+
+
+def agent_skills_index(skill: str) -> str:
+    """``/.well-known/agent-skills/index.json``: the discovery document that points at /SKILL.md.
+
+    The digest is of the bytes /SKILL.md serves, so a client can tell a changed skill from a cached one."""
+    match = re.search(r'^description: "(.*)"$', skill, re.MULTILINE)
+    if not match:
+        raise ValueError("SKILL.md needs a quoted one-line description in its front matter")
+    index = {
+        "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+        "skills": [{
+            "name": "calotype",
+            "type": "skill-md",
+            "description": match.group(1),
+            "url": "/SKILL.md",
+            "digest": "sha256:" + hashlib.sha256(skill.encode("utf-8")).hexdigest(),
+        }],
+    }
+    return json.dumps(index, indent=2) + "\n"
+
+
 def add_site_routes(
     app: FastAPI, site_dir: Path, paid_open: bool = True, tries: TryLimits = TryLimits(), oauth_on: bool = False,
     free_quota: int | None = None, usdc_on: bool = False,
 ) -> None:
-    """Serve every page in ``PAGES``, plus /robots.txt, /sitemap.xml and /llms.txt (GET and HEAD).
+    """Serve every page in ``PAGES``, plus /robots.txt, /sitemap.xml, /llms.txt and /SKILL.md (GET and HEAD).
 
     ``paid_open`` is whether this server sells paid plans (Stripe is set up); it picks the
     sale or no-sale text in each page. ``tries`` are the limits the home page's try box states.
@@ -525,6 +557,13 @@ def add_site_routes(
     if (site_dir / "llms.txt").is_file():
         app.add_route(
             "/llms.txt", text_endpoint(llms_txt(site_dir, paid_open, oauth_on, usdc_on), "text/plain; charset=utf-8"),
+            include_in_schema=False,
+        )
+    if (site_dir / SKILL_FILE).is_file():
+        skill = skill_md(site_dir, paid_open, oauth_on, usdc_on)
+        app.add_route("/SKILL.md", text_endpoint(skill, "text/markdown; charset=utf-8"), include_in_schema=False)
+        app.add_route(
+            "/.well-known/agent-skills/index.json", text_endpoint(agent_skills_index(skill), "application/json"),
             include_in_schema=False,
         )
     key = indexnow_key(site_dir)

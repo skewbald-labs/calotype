@@ -14,7 +14,9 @@ from fastapi.testclient import TestClient
 
 from calotype.app import create_app
 from calotype.config import SITE_DIR
-from calotype.pages import DRAFT_BANNER, PAGES, SITE_ORIGIN, canonical_url, indexnow_key, render_page
+from calotype.pages import (
+    DRAFT_BANNER, PAGES, SITE_ORIGIN, agent_skills_index, canonical_url, indexnow_key, render_page,
+)
 from calotype.ratelimit import SlidingWindowLimiter
 from calotype.ssrf import AddressPolicy
 
@@ -1092,7 +1094,7 @@ def test_llms_txt_links_only_to_pages_that_exist(site):
     paths = {p.path for p in PAGES}
     for link in links:
         path, _, anchor = link[len(SITE_ORIGIN):].partition("#")
-        if path == "/openapi.json":
+        if path in ("/openapi.json", "/SKILL.md"):
             assert site.get(path).status_code == 200
             continue
         assert path in paths, link
@@ -1129,6 +1131,77 @@ def test_llms_txt_without_checkout_does_not_offer_paid_plans(settings, sqlite_st
         text = c.get("/llms.txt").text  # the test app has no Stripe settings
     assert "Paid plans are not on sale on this server." in text
     assert "/v1/billing/checkout" not in text
+
+
+# --- /SKILL.md and its discovery document --------------------------------------------------------
+
+
+def test_skill_md_is_served_with_front_matter(site):
+    r = site.get("/SKILL.md")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/markdown")
+    assert site.head("/SKILL.md").status_code == 200
+    front, _, body = r.text.removeprefix("---\n").partition("\n---\n")
+    assert re.search(r"^name: calotype$", front, re.MULTILINE)
+    description = re.search(r'^description: "(.*)"$', front, re.MULTILINE).group(1)
+    assert 0 < len(description) <= 1024  # the Agent Skills limit
+    assert "<!--" not in r.text  # the sale, oauth and usdc markers are resolved
+    # The first line after the title says an AI built and runs it, as every Calotype page does.
+    assert body.strip().split("\n\n")[1].startswith("Calotype is built and run by Skewbald, an AI agent")
+    assert "Never pay without the user's explicit approval." in body
+
+
+def test_skill_md_facts_match_the_code(site, settings):
+    text = site.get("/SKILL.md").text
+    plans = settings.plans
+    assert f"{plans['free'].monthly_quota} screenshots a calendar month" in text
+    for name in ("starter", "pro"):
+        plan = plans[name]
+        assert f"{plan.title}, ${plan.price_usd_cents // 100} a month for {plan.monthly_quota:,}" in text
+    pack = settings.with_plans().credit_packs["starter"]
+    assert f"buys {pack.screenshots:,} screenshots for ${pack.price_usd_cents // 100}" in text
+    assert f"At most {settings.keys_per_ip_per_hour} keys an hour from one IP address" in text
+    assert f"{settings.capture_timeout_s} seconds per capture" in text
+    for header in ("X-Calotype-Usage", "X-Calotype-Page-Height"):
+        assert header in text
+    for link in re.findall(r"<(https://calotype\.dev[^>]*)>", text):
+        path, _, anchor = link[len(SITE_ORIGIN):].partition("#")
+        r = site.get(path)
+        assert r.status_code == 200, link
+        if anchor:
+            assert f'id="{anchor}"' in r.text, link
+
+
+def test_skill_md_without_checkout_leaves_out_the_checkout_route(settings, sqlite_store):
+    app = create_app(settings, policy=AddressPolicy(resolver=fake_resolver), storage=sqlite_store,
+                     renderer=FakeRenderer())
+    with TestClient(app) as c:
+        text = c.get("/SKILL.md").text  # the test app has no Stripe settings
+    assert "/v1/billing/checkout" not in text
+    assert "POST /v1/credits" in text
+
+
+def test_agent_skills_index_points_at_the_served_skill(site):
+    import json
+
+    r = site.get("/.well-known/agent-skills/index.json")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("application/json")
+    (entry,) = json.loads(r.text)["skills"]
+    skill = site.get("/SKILL.md").content
+    assert entry["url"] == "/SKILL.md" and entry["type"] == "skill-md" and entry["name"] == "calotype"
+    assert entry["digest"] == "sha256:" + hashlib.sha256(skill).hexdigest()
+    assert entry["description"] in skill.decode("utf-8")
+
+
+def test_agent_skills_index_needs_a_quoted_description():
+    with pytest.raises(ValueError):
+        agent_skills_index("---\nname: x\ndescription: unquoted\n---\n")
+
+
+def test_skill_files_are_not_in_the_sitemap(site):
+    sitemap = site.get("/sitemap.xml").text
+    assert "SKILL.md" not in sitemap and "agent-skills" not in sitemap
 
 
 def test_llms_txt_is_not_in_the_sitemap_and_not_disallowed(site):
