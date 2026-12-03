@@ -90,6 +90,34 @@ _KEY_STATE = "calotype_key"
 
 # Where an initialize's client name and version are left for the app's request log line.
 _CLIENT_STATE = "mcp_client"
+# Where the request's JSON-RPC method names are left for the log line (``_methods``).
+_METHOD_STATE = "mcp_method"
+# Where a tools/call leaves its outcome for the log line: "ok", the error's code, or
+# "started" if the tool began and neither returned nor raised an API error.
+_TOOL_STATE = "mcp_tool"
+# The MCP methods logged by name; any other method is logged as "other", so a client's
+# own strings never reach the log. At most _MAX_METHODS names per line (a batch).
+KNOWN_METHODS = frozenset(
+    {
+        "initialize",
+        "ping",
+        "tools/list",
+        "tools/call",
+        "resources/list",
+        "resources/templates/list",
+        "resources/read",
+        "prompts/list",
+        "prompts/get",
+        "completion/complete",
+        "logging/setLevel",
+        "server/discover",
+        "notifications/initialized",
+        "notifications/cancelled",
+        "notifications/progress",
+        "notifications/roots/list_changed",
+    }
+)
+_MAX_METHODS = 4
 # The most of a body kept to read an initialize's clientInfo. MCP requests are small;
 # a bigger body is passed on unread.
 _MAX_PEEK_BYTES = 64 * 1024
@@ -225,7 +253,9 @@ class RemoteMCP:
         request = ctx.request_context.request
         state = getattr(request, "state", None)
         key = getattr(state, _KEY_STATE, None) if state is not None else None
+        _note_tool(state, "started")
         if key is None:  # no key was sent: say how to get one
+            _note_tool(state, "missing_key")
             raise ToolError(self.key_help)
         data = {
             "url": url,
@@ -240,7 +270,9 @@ class RemoteMCP:
         try:
             shot = await self._capture(request, key, data)
         except self._api_error as e:
+            _note_tool(state, clean_name(getattr(e, "code", None), MCP_CLIENT_MAX) or "error")
             raise ToolError(_error_text(e)) from None
+        _note_tool(state, "ok")
         result = shot.result
         return [
             Image(data=result.image, format=shot.params.format).to_image_content(),
@@ -374,9 +406,44 @@ def _client_info(body: bytes) -> tuple[str | None, str | None] | None:
     return None
 
 
+def _methods(body: bytes) -> str | None:
+    """The JSON-RPC method names in ``body`` (a message or a batch), comma-joined for the log.
+
+    Names outside ``KNOWN_METHODS`` become ``other``; repeats are dropped and at most ``_MAX_METHODS``
+    are kept. ``None`` when the body holds no method (a response, or not JSON).
+    """
+    import json
+
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    names: list[str] = []
+    for message in data if isinstance(data, list) else [data]:
+        method = message.get("method") if isinstance(message, dict) else None
+        if not isinstance(method, str):
+            continue
+        name = method if method in KNOWN_METHODS else "other"
+        if name not in names:
+            names.append(name)
+        if len(names) >= _MAX_METHODS:
+            break
+    return ",".join(names) or None
+
+
+def _note_tool(state: Any, outcome: str) -> None:
+    """Leave a tools/call's outcome for the request's log line. Never fails the call."""
+    if state is not None:
+        try:
+            setattr(state, _TOOL_STATE, outcome)
+        except Exception:
+            pass
+
+
 def _noting_client(receive: Receive, request: Request) -> Receive:
     """An ASGI ``receive`` that passes the body on untouched and, once the SDK has read all of it,
-    leaves an ``initialize``'s client name and version in the request's state. Never fails the request."""
+    leaves an ``initialize``'s client name and version, and the body's method names, in the
+    request's state. Never fails the request."""
     body = bytearray()
     done = False
 
@@ -390,9 +457,13 @@ def _noting_client(receive: Receive, request: Request) -> Receive:
                 body.extend(message.get("body", b""))
             if not message.get("more_body"):
                 done = True
-                info = _client_info(bytes(body)) if len(body) <= _MAX_PEEK_BYTES else None
+                peekable = len(body) <= _MAX_PEEK_BYTES
+                info = _client_info(bytes(body)) if peekable else None
                 if info is not None:
                     setattr(request.state, _CLIENT_STATE, info)
+                methods = _methods(bytes(body)) if peekable else None
+                if methods is not None:
+                    setattr(request.state, _METHOD_STATE, methods)
         except Exception:
             done = True
             log.warning("could not read the client's name", exc_info=True)

@@ -269,6 +269,9 @@ def create_app(
         request.state.target = None
         # Set by remote_mcp.py for an MCP initialize: (name, version) as the client reports them.
         request.state.mcp_client = None
+        # Set by remote_mcp.py: the JSON-RPC method names, and a tools/call's outcome.
+        request.state.mcp_method = None
+        request.state.mcp_tool = None
         status = 500
         response_type = ""
         try:
@@ -282,6 +285,13 @@ def create_app(
             # The software's name and kind only (logs.client_software), never the User-Agent itself.
             agent, agent_kind = client_software(request.headers.get("user-agent"))
             mcp_client = request.state.mcp_client
+            mcp_method = request.state.mcp_method
+            mcp_tool = None
+            if mcp_method and "tools/call" in mcp_method.split(","):
+                # "rejected": the SDK refused the call before the tool ran (an unknown tool or
+                # arguments that fail the schema); "failed": the tool began and raised something else.
+                outcome = request.state.mcp_tool
+                mcp_tool = {None: "rejected", "started": "failed"}.get(outcome, outcome)
             # Page views only: the host of the Referer, never the header (logs.referrer_host).
             own_hosts = {"calotype.dev", "www.calotype.dev", (request.url.hostname or "").lower()}
             if settings.public_url:
@@ -306,6 +316,8 @@ def create_app(
                 agent_kind=agent_kind,
                 **({"referrer_host": ref_host} if ref_host else {}),
                 **({"mcp_client": mcp_client[0], "mcp_client_version": mcp_client[1]} if mcp_client else {}),
+                **({"mcp_method": mcp_method} if mcp_method else {}),
+                **({"mcp_tool": mcp_tool} if mcp_tool else {}),
             )
 
     async def authenticate(request: Request, *, allow_query: bool = True, payment_ok: bool = False) -> ApiKey:

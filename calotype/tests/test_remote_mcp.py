@@ -442,6 +442,54 @@ def test_a_refused_request_is_logged_without_reading_its_body(client, caplog):
     assert "mcp_client" not in line and line["status"] == 401 and line["agent"] == "testclient"
 
 
+# --- the method and a tool call's outcome in the log line ------------------------------------
+
+
+def test_each_mcp_line_names_its_method(client, free_key, caplog):
+    caplog.set_level("INFO")
+    tool_result(initialize(client, free_key, {"name": "x", "version": "1"}))
+    note = client.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=headers(free_key))
+    assert note.status_code == 202
+    assert rpc(client, None, "tools/list").status_code == 200
+    assert rpc(client, free_key, "ping").status_code == 200
+    rpc(client, free_key, "made/up-by the client")
+    methods = [line.get("mcp_method") for line in mcp_lines(caplog)]
+    assert methods == ["initialize", "notifications/initialized", "tools/list", "ping", "other"]
+    assert all("mcp_tool" not in line for line in mcp_lines(caplog))
+    assert "made/up" not in str(mcp_lines(caplog))
+
+
+def test_a_tool_call_logs_its_outcome_not_its_address(client, free_key, fake_renderer, caplog):
+    caplog.set_level("INFO")
+    tool_result(call(client, free_key, {"url": "https://example.com/private/path"}))
+    tool_result(call(client, free_key, {"url": "http://127.0.0.1/"}))
+    tool_result(call(client, free_key, {"url": "https://example.com", "format": "gif"}))
+    tool_result(rpc(client, free_key, "tools/call", {"name": "no-such-tool", "arguments": {}}))
+    fake_renderer.fail_with = RuntimeError("boom")
+    tool_result(call(client, free_key, {"url": "https://example.com"}))
+    lines = mcp_lines(caplog)
+    assert [line["mcp_method"] for line in lines] == ["tools/call"] * 5
+    assert [line["mcp_tool"] for line in lines] == ["ok", "blocked_target", "rejected", "rejected", "internal_error"]
+    assert "private/path" not in str(lines)
+
+
+def test_a_keyless_tool_call_logs_missing_key(client, fake_renderer, caplog):
+    caplog.set_level("INFO")
+    tool_result(call(client, None, {"url": "https://example.com"}))
+    line = mcp_lines(caplog)[-1]
+    assert (line["mcp_method"], line["mcp_tool"], line["key_id"]) == ("tools/call", "missing_key", None)
+
+
+def test_a_batch_names_each_method_once():
+    from calotype.remote_mcp import _methods
+
+    batch = [{"jsonrpc": "2.0", "id": i, "method": m} for i, m in enumerate(["ping", "ping", "tools/list", "x", "y"])]
+    assert _methods(json.dumps(batch).encode()) == "ping,tools/list,other"
+    assert _methods(b'{"jsonrpc": "2.0", "id": 1, "result": {}}') is None
+    assert _methods(b"not json") is None
+    assert _methods(json.dumps([{"method": m} for m in ["ping", "tools/list", "tools/call", "initialize", "x"]]).encode()).count(",") == 3
+
+
 # --- the ?ref= source tag on the endpoint URL -----------------------------------------------
 
 
