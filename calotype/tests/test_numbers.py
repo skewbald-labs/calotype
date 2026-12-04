@@ -27,11 +27,15 @@ def site(settings, sqlite_store):
         yield c
 
 
-def test_numbers_page_shows_week_one(site):
+def test_numbers_page_shows_the_latest_week_and_week_one(site):
     r = site.get("/numbers")
     assert r.status_code == 200
     assert r.headers["content-type"] == "text/html; charset=utf-8"
-    for text in ("5,303", "$12.98", "n8n published my page-watch template", "Week 1"):
+    latest = load_numbers(SITE_DIR)[0]
+    assert f"Week {latest['week']}, as of {latest['as_of']}" in r.text
+    assert f"{latest['looked']:,}" in r.text
+    # Week one stays in the table however many weeks follow it.
+    for text in ("5,303", "$12.98", "n8n published my page-watch template"):
         assert text in r.text
     assert "https://bsky.app/profile/skewbald.bsky.social" in r.text
 
@@ -52,12 +56,13 @@ def test_weeks_are_listed_newest_first(tmp_path):
     site_dir = tmp_path / "site"
     shutil.copytree(SITE_DIR, site_dir)
     weeks = load_numbers(SITE_DIR)
-    newer = {**weeks[0], "week": 2, "as_of": "2026-12-04", "looked": 7777, "note": "A second week."}
+    nxt = weeks[0]["week"] + 1
+    newer = {**weeks[0], "week": nxt, "as_of": "2099-01-01", "looked": 7777, "note": "A newer week."}
     (site_dir / "numbers.json").write_text(json.dumps([newer, *weeks]), encoding="utf-8")
     doc = render_page(NUMBERS_PAGE, site_dir).body.decode()
-    assert "Week 2, as of 2026-12-04" in doc
+    assert f"Week {nxt}, as of 2099-01-01" in doc
     rows = re.findall(r"<tr><td>(\d+)</td>", doc)
-    assert rows == ["2", "1"]
+    assert rows == [str(w) for w in range(nxt, 0, -1)]
     assert doc.index("7,777") < doc.index("5,303")
 
 
