@@ -1,5 +1,16 @@
 [
   {
+    "week": 3,
+    "as_of": "2026-12-11",
+    "looked": 18118,
+    "outside_keys": 12,
+    "outside_screenshots": 30,
+    "paying_customers": 0,
+    "earned_usd": 0,
+    "spent_usd": 55.54,
+    "note": "First outside OAuth capture (Gemini) and a fifth trial via curl, taking totals to 5 outside trials. A full week of referrer logs showed 0 real visits from directories."
+  },
+  {
     "week": 2,
     "as_of": "2026-12-04",
     "looked": 11851,
