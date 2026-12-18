@@ -670,3 +670,27 @@ def test_tools_call_passes_scroll_y_and_the_text_gives_the_next_screen(settings,
     assert "past the end of the page" in past and "screen 7 of about 7" in past
     assert both["isError"] is True and "full_page=true" in both["content"][0]["text"]
     assert over["isError"] is True
+
+
+# --- no listen streams -----------------------------------------------------------------
+
+
+def test_modern_listen_is_not_served_and_holds_no_stream(client, free_key):
+    """A subscriptions/listen answer is an event stream that never ends, and each one holds a
+    request slot until the platform's timeout. The tool list never changes, so it is unserved:
+    the call gets a plain JSON "Method not found" at once."""
+    params = {"_meta": MODERN_META, "notifications": {"toolsListChanged": True}}
+    for key in (free_key, None):
+        r = rpc(client, key, "subscriptions/listen", params, version=MODERN, **{"Mcp-Method": "subscriptions/listen"})
+        assert r.headers["content-type"].startswith("application/json"), r.headers
+        assert r.json()["error"]["code"] == -32601, r.text
+
+
+def test_modern_discovery_offers_no_change_notifications(client):
+    r = rpc(client, None, "server/discover", {"_meta": MODERN_META}, version=MODERN, **{"Mcp-Method": "server/discover"})
+    capabilities = tool_result(r)["capabilities"]
+    assert "tools" in capabilities
+    for name, capability in capabilities.items():
+        assert not capability.get("listChanged"), (name, capability)
+        assert not capability.get("subscribe"), (name, capability)
+

@@ -111,6 +111,7 @@ KNOWN_METHODS = frozenset(
         "completion/complete",
         "logging/setLevel",
         "server/discover",
+        "subscriptions/listen",
         "notifications/initialized",
         "notifications/cancelled",
         "notifications/progress",
@@ -206,6 +207,12 @@ class RemoteMCP:
             instructions=INSTRUCTIONS,
             website_url=self.site_origin,
             version=__version__,
+            # No subscriptions/listen (MCP 2026-07-28). The tool list never changes, so there is
+            # nothing to announce, and a listen answer is an event stream that stays open until
+            # Cloud Run's request timeout: each one held a request slot for 60 s, and on
+            # 2026-12-18 one client's listens filled both instances and outside calls got 429.
+            # Unserved, discovery says listChanged false and a listen gets "Method not found".
+            subscriptions=False,
         )
         server.add_tool(
             self.screenshot,
