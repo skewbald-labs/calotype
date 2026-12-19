@@ -7,6 +7,7 @@ blocked, and a second "canary" server records any request that reaches it.
 
 from __future__ import annotations
 
+import asyncio
 import io
 
 import pytest
@@ -449,6 +450,65 @@ def test_networkidle_and_full_page_that_never_come_are_captured_too(make_client,
         r = client.get("/v1/screenshot", params={"url": site.url("/stuck"), **extra}, headers=auth(free_key))
         assert r.status_code == 200, (extra, r.text)
         assert r.headers["x-calotype-load"] == "incomplete", extra
+
+
+@pytest.mark.parametrize("extra", [{"full_page": "true"}, {"scroll_y": "300"}])
+def test_a_scroll_pass_the_page_never_finishes_is_cut_off_before_the_screenshot(
+    make_client, site, free_key, caplog, monkeypatch, extra
+):
+    # On a page whose main thread is busy, the scroll script runs its steps late and overruns its
+    # own budget. Here it never returns at all: it is cut off at the screenshot's reserve, and the
+    # capture comes back instead of a 504 at the limit.
+    from calotype import capture
+
+    monkeypatch.setattr(capture, "_SCROLL_THROUGH_JS", "async () => new Promise(() => {})")
+    monkeypatch.setattr(capture, "_SCROLL_TO_JS", "async () => new Promise(() => {})")
+    client = make_client(capture_timeout_s=14)
+    r = client.get(
+        "/v1/screenshot",
+        params={"url": site.url("/stuck"), "width": 400, "height": 300, **extra},
+        headers=auth(free_key),
+    )
+    assert r.status_code == 200, r.text
+    assert r.headers["x-calotype-load"] == "incomplete"
+    assert r.elapsed.total_seconds() < 11  # the reserve starts at 8 s of 14
+    assert _never_retrieved(caplog) == []
+
+
+def test_a_capture_cut_off_by_the_limit_logs_the_step_it_was_on(make_client, site, free_key, capsys):
+    import json
+
+    def timeouts():
+        out = capsys.readouterr()
+        lines = [json.loads(x) for x in (out.out + out.err).splitlines() if x.startswith("{")]
+        return [x for x in lines if x.get("message") == "capture timeout"]
+
+    client = make_client(capture_timeout_s=14)
+    r = client.get(
+        "/v1/screenshot",
+        params={"url": site.url("/stuck"), "width": 400, "height": 300, "delay_ms": 10000},
+        headers=auth(free_key),
+    )
+    assert r.status_code == 200, r.text  # the delay never takes the screenshot's reserve
+    assert timeouts() == []
+
+    from calotype import capture
+
+    async def stuck_screenshot(self, page, params, page_height=None):
+        await asyncio.sleep(60)
+
+    original = capture.Renderer._screenshot
+    capture.Renderer._screenshot = stuck_screenshot
+    try:
+        r = client.get("/v1/screenshot", params={"url": site.url("/"), "width": 400}, headers=auth(free_key))
+    finally:
+        capture.Renderer._screenshot = original
+    assert r.status_code == 504, r.text
+    [line] = timeouts()
+    assert line["step"] == "screenshot"
+    assert line["incomplete"] is False
+    assert line["step_ms"] > 10_000
+    assert "target" not in line and "url" not in line  # the request line already has the host
 
 
 def test_a_page_that_loads_has_no_load_header(make_client, site, free_key):

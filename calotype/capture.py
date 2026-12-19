@@ -15,6 +15,7 @@ from playwright.async_api import Browser, Error as PlaywrightError, Playwright, 
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from .egress import UNREACHABLE_HEADER, EgressSession
+from .logs import log_event
 from .params import CONTENT_TYPES, ScreenshotParams
 from .ssrf import AddressPolicy, BlockedTarget, is_blocked_hostname, parse_ip_literal
 
@@ -80,6 +81,9 @@ SCROLL_PAUSE_MS = 120  # at each screen, long enough for an observer to fire and
 SCROLL_BUDGET_S = 6.0  # the whole pass, however tall the page
 SCROLL_IDLE_S = 2.0  # then up to this long for lazily loaded images
 SCROLL_RESERVE_S = 6.0  # time always left for the screenshot itself
+# Reading the page's height or scroll position takes a few milliseconds, but on a page whose main
+# thread is busy it waits for the page's script to yield; past this it is given up (None).
+PAGE_READ_S = 1.0
 
 # How a capture spends its time (capture_timeout_s, 30 s in production), counted back from the end.
 # A page that has arrived but whose load (or networkidle) has not come, because one slow resource
@@ -227,18 +231,33 @@ class Renderer:
         except asyncio.TimeoutError:
             raise CaptureError(503, "busy", "All renderers are busy. Retry shortly.", {"Retry-After": "5"})
         self.in_flight += 1
+        # The step a capture is on, so a capture cut off by the time limit says where it was.
+        trace = {"step": "start", "started": time.monotonic()}
         try:
             async with asyncio.timeout(self.capture_timeout_s):
-                return await self._capture(params)
+                return await self._capture(params, trace)
         except TimeoutError:
+            log_event(
+                log,
+                "capture timeout",
+                step=trace["step"],
+                step_ms=int((time.monotonic() - trace.get("step_at", trace["started"])) * 1000),
+                full_page=params.full_page,
+                incomplete=trace.get("incomplete"),
+            )
             raise CaptureError(504, "timeout", f"The page did not finish within {self.capture_timeout_s:g} seconds.")
         finally:
             self.in_flight -= 1
             self._sem.release()
 
-    async def _capture(self, params: ScreenshotParams) -> CaptureResult:
+    async def _capture(self, params: ScreenshotParams, trace: dict | None = None) -> CaptureResult:
         started = time.monotonic()
         deadline = started + self.capture_timeout_s
+        trace = trace if trace is not None else {}
+
+        def step(name: str) -> None:
+            trace["step"], trace["step_at"] = name, time.monotonic()
+
         browser = await self._get_browser()
         session = await EgressSession(policy=self.policy, max_bytes=self.max_page_bytes).start()
         context = None
@@ -286,8 +305,10 @@ class Renderer:
             page = await context.new_page()
             remaining_ms = max(1000, int((deadline - time.monotonic()) * 1000))
             page.set_default_timeout(remaining_ms)
+            step("navigate")
             try:
                 response, incomplete = await self._navigate(page, params, session, deadline)
+                trace["incomplete"] = incomplete
             except PlaywrightError as e:
                 raise self._navigation_error(e, session, blocked) from None
 
@@ -319,19 +340,25 @@ class Renderer:
                 raise CaptureError(422, "blocked_target", "The page ended on a disallowed scheme.")
 
             if params.delay_ms:
+                step("delay")
                 # Never so long that the screenshot's own reserve is eaten into.
                 await asyncio.sleep(min(params.delay_ms / 1000, max(0.0, deadline - time.monotonic() - SCROLL_RESERVE_S)))
 
             scroll_y = None
+            step("scroll")
             if params.full_page:
                 await self._scroll_through(page, params, deadline)
             elif params.scroll_y:
                 scroll_y = await self._scroll_to(page, params, deadline)
+            step("measure")
             page_height = await self._page_height(page)
             if not params.full_page and scroll_y is None:
                 scroll_y = await self._scroll_position(page)
+            step("screenshot")
             image = await self._screenshot(page, params, page_height)
             blank = await asyncio.to_thread(_is_blank, image)
+            if blank and params.wait_until != "commit":
+                step("wait_drawn")
             if blank and params.wait_until != "commit" and await self._wait_until_drawn(page, deadline):
                 # It has drawn since: re-apply full-page scroll or scroll_y in case the content
                 # mounted after load, then capture it again. A commit capture asked for the
@@ -343,9 +370,11 @@ class Renderer:
                 else:
                     scroll_y = await self._scroll_position(page)
                 page_height = await self._page_height(page)
+                step("screenshot_again")
                 image = await self._screenshot(page, params, page_height)
                 blank = await asyncio.to_thread(_is_blank, image)
             if params.format == "webp":
+                step("webp")
                 image = await asyncio.to_thread(_to_webp, image, params.effective_quality() or 80)
             return CaptureResult(
                 image=image,
@@ -489,9 +518,15 @@ class Renderer:
             return
         budget_ms = int(min(SCROLL_BUDGET_S, left) * 1000)
         try:
-            await page.evaluate(
-                _SCROLL_THROUGH_JS,
-                {"step": params.height, "pause": SCROLL_PAUSE_MS, "maxY": params.full_page_height_cap(), "budget": budget_ms},
+            # The script keeps to its budget between steps, but a busy page runs those steps late;
+            # it is cut off at the screenshot's reserve whatever the page does.
+            await _by(
+                page.evaluate(
+                    _SCROLL_THROUGH_JS,
+                    {"step": params.height, "pause": SCROLL_PAUSE_MS, "maxY": params.full_page_height_cap(),
+                     "budget": budget_ms},
+                ),
+                deadline - SCROLL_RESERVE_S,
             )
             idle_ms = int(min(SCROLL_IDLE_S, max(0.0, deadline - time.monotonic() - SCROLL_RESERVE_S)) * 1000)
             if idle_ms > 0:
@@ -519,14 +554,17 @@ class Renderer:
             "walk": left > 0.5,
         }
         try:
-            await page.evaluate(_SCROLL_TO_JS, args)
+            await _by(page.evaluate(_SCROLL_TO_JS, args), deadline - SCROLL_RESERVE_S)
             idle_ms = int(min(SCROLL_IDLE_S, max(0.0, deadline - time.monotonic() - SCROLL_RESERVE_S)) * 1000)
             if idle_ms > 0:
                 try:
                     await page.wait_for_load_state("networkidle", timeout=idle_ms)  # lazy images
                 except (PlaywrightError, asyncio.TimeoutError):
                     pass
-            y = await page.evaluate(_SCROLL_TO_JS, {**args, "walk": False})
+            y = await _by(
+                page.evaluate(_SCROLL_TO_JS, {**args, "walk": False}),
+                max(deadline - SCROLL_RESERVE_S, time.monotonic() + PAGE_READ_S),
+            )
             return int(y)
         except (PlaywrightError, asyncio.TimeoutError, TypeError, ValueError):
             return await self._scroll_position(page)
@@ -534,16 +572,19 @@ class Renderer:
     async def _scroll_position(self, page) -> int | None:
         """How far down the window is scrolled, in CSS pixels, or None when the page will not say."""
         try:
-            return int(round(await page.evaluate("() => window.scrollY")))
+            return int(round(await _by(page.evaluate("() => window.scrollY"), time.monotonic() + PAGE_READ_S)))
         except (PlaywrightError, asyncio.TimeoutError, TypeError, ValueError):
             return None
 
     async def _page_height(self, page) -> int | None:
         """The height of the whole scrolling page in CSS pixels, or None when the page will not say."""
         try:
-            height = await page.evaluate(
-                "() => Math.max(document.documentElement ? document.documentElement.scrollHeight : 0,"
-                " document.body ? document.body.scrollHeight : 0)"
+            height = await _by(
+                page.evaluate(
+                    "() => Math.max(document.documentElement ? document.documentElement.scrollHeight : 0,"
+                    " document.body ? document.body.scrollHeight : 0)"
+                ),
+                time.monotonic() + PAGE_READ_S,
             )
             return int(height) if height else None
         except (PlaywrightError, asyncio.TimeoutError, TypeError, ValueError):
@@ -599,6 +640,28 @@ async def _until(aw, session: EgressSession, by: float):
 def _retrieve(f: asyncio.Future) -> None:
     if not f.cancelled():
         f.exception()
+
+
+async def _by(aw, by: float):
+    """Await ``aw``, but only until monotonic time ``by``: past it, raise asyncio.TimeoutError.
+
+    For the steps after a page has arrived (the scroll pass, reading its height or scroll
+    position). Their own budgets are checked inside the page, between steps, so a page whose main
+    thread is busy (scripts running in long bursts) answers late, and the step can run into the
+    screenshot's reserve. ``aw`` is cancelled if it has not finished, and its outcome is always
+    retrieved, as in _until. A script cut off this way may still be running in the page; it checks
+    its own budget and ends soon after.
+    """
+    task = asyncio.ensure_future(aw)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=max(0.0, by - time.monotonic()))
+    finally:
+        task.add_done_callback(_retrieve)
+        if not task.done():
+            task.cancel()
+    if task not in done:
+        raise asyncio.TimeoutError
+    return task.result()
 
 
 async def _stop(page) -> None:
