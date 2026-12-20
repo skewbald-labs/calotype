@@ -47,6 +47,8 @@ from .oauth import OAuthServer, add_oauth_routes, oauth_enabled
 from .notices import mask_email, normalize_email, notices_enabled, thresholds_at, token_key_id, token_matches
 from .params import ScreenshotParams
 from .pages import SITE_ORIGIN, TryLimits, add_site_routes
+
+WWW_HOST = "www.calotype.dev"
 from .remote_mcp import RemoteMCP
 from .ratelimit import SWEEP_INTERVAL_S, SlidingWindowLimiter, client_ip
 from .ssrf import AddressPolicy, BlockedTarget
@@ -260,6 +262,18 @@ def create_app(
     @app.exception_handler(ApiError)
     async def _api_error(_request: Request, exc: ApiError):
         return _error_response(exc.status, exc.code, exc.message, exc.headers, **exc.extra)
+
+    # www.calotype.dev answers only with a permanent redirect to the same address on calotype.dev,
+    # so each page has one copy. 308 keeps the method and body (an MCP POST, a key request).
+    # Added before access_log, so access_log wraps it and the redirect is logged.
+    @app.middleware("http")
+    async def www_to_apex(request: Request, call_next):
+        host = (request.headers.get("host") or "").split(":")[0].lower()
+        if host != WWW_HOST:
+            return await call_next(request)
+        path = request.scope.get("raw_path", b"").decode("latin-1") or request.url.path
+        query = request.scope.get("query_string", b"").decode("latin-1")
+        return Response(status_code=308, headers={"Location": SITE_ORIGIN + path + (f"?{query}" if query else "")})
 
     @app.middleware("http")
     async def access_log(request: Request, call_next):

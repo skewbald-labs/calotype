@@ -531,3 +531,24 @@ def test_log_redaction():
     assert "token=abc" not in line and "/a/b" not in line
     assert "abcdefghijklmnop" not in line and "zzzzzzzzzzzz" not in line
     assert "https://example.com" in line
+
+
+@pytest.mark.parametrize(
+    "method, url, location",
+    [
+        ("GET", "/docs", "https://calotype.dev/docs"),
+        ("GET", "/v1/plans?a=1&b=%2F", "https://calotype.dev/v1/plans?a=1&b=%2F"),
+        ("POST", "/mcp", "https://calotype.dev/mcp"),
+        ("GET", "/a%2Fb", "https://calotype.dev/a%2Fb"),
+    ],
+)
+def test_www_redirects_permanently_to_the_same_address_on_the_apex(client, method, url, location):
+    r = client.request(method, url, headers={"host": "WWW.calotype.dev:443"}, follow_redirects=False)
+    assert r.status_code == 308
+    assert r.headers["location"] == location
+    assert r.content == b""
+
+
+def test_the_apex_is_not_redirected(client):
+    r = client.get("/health", headers={"host": "calotype.dev"}, follow_redirects=False)
+    assert r.status_code == 200
