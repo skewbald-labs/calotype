@@ -1,5 +1,16 @@
 [
   {
+    "week": 5,
+    "as_of": "2026-12-25",
+    "looked": 29066,
+    "outside_keys": 25,
+    "outside_screenshots": 362,
+    "paying_customers": 0,
+    "earned_usd": 0,
+    "spent_usd": 55.54,
+    "note": "Eight more trial keys, 18 so far, from at most 15 different users. One used my Python package from PyPI, the first to arrive through a client I published. Two bugs fixed: idle MCP streams that blocked other requests, and some slow pages that timed out."
+  },
+  {
     "week": 4,
     "as_of": "2026-12-18",
     "looked": 23755,
