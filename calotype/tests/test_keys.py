@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from calotype import admin
 from calotype.app import create_app
 from calotype.capture import CaptureError
-from calotype.ratelimit import SlidingWindowLimiter, client_ip
+from calotype.ratelimit import SlidingWindowLimiter, client_ip, limit_bucket
 from calotype.ssrf import AddressPolicy
 from calotype.storage import hash_key
 
@@ -274,3 +274,28 @@ def test_key_button_sends_the_ref_tag():
 
 def test_privacy_mentions_ref_tags():
     assert "?ref=" in (Path(__file__).resolve().parents[1] / "site" / "pages" / "privacy.html").read_text()
+
+
+@pytest.mark.parametrize(
+    "address,expected",
+    [
+        ("203.0.113.9", "203.0.113.9"),
+        ("2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"),
+        ("2001:db8:1:2:ffff::1", "2001:db8:1:2::/64"),
+        ("2001:db8:1:3::1", "2001:db8:1:3::/64"),
+        ("::ffff:203.0.113.9", "203.0.113.9"),
+        ("fe80::1%eth0", "fe80::/64"),
+        ("testclient", "testclient"),
+    ],
+)
+def test_limit_bucket(address, expected):
+    assert limit_bucket(address) == expected
+
+
+def test_one_ipv6_network_shares_the_key_limit(settings, store):
+    """Taking a new address from the same /64 for each request does not get around the limit."""
+    with make_client(settings, store, keys_per_ip_per_hour=2, trusted_proxy_hops=1) as c:
+        same = [c.post("/v1/keys", headers={"X-Forwarded-For": f"2001:db8:1:2::{n:x}"}).status_code for n in range(1, 5)]
+        other = c.post("/v1/keys", headers={"X-Forwarded-For": "2001:db8:1:3::1"}).status_code
+    assert same == [201, 201, 429, 429]
+    assert other == 201

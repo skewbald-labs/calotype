@@ -11,6 +11,7 @@ stores an IP address. The privacy page (site/pages/privacy.html) says this.
 
 from __future__ import annotations
 
+import ipaddress
 import threading
 import time
 from collections import deque
@@ -87,9 +88,28 @@ def client_ip(peer: str | None, forwarded_for: str | None, trusted_hops: int) ->
     With ``trusted_hops`` = 0 the socket peer is used. Behind N trusted
     proxies (Cloud Run's front end is 1), the Nth address from the right of
     X-Forwarded-For is used; entries further left can be forged by the client.
+    An IPv6 address is cut to its /64 network (see ``limit_bucket``).
     """
     if trusted_hops > 0 and forwarded_for:
         parts = [p.strip() for p in forwarded_for.split(",") if p.strip()]
         if len(parts) >= trusted_hops:
-            return parts[-trusted_hops]
-    return peer or "unknown"
+            return limit_bucket(parts[-trusted_hops])
+    return limit_bucket(peer) if peer else "unknown"
+
+
+def limit_bucket(address: str) -> str:
+    """What one client is counted as: an IPv4 address whole, an IPv6 address by its /64.
+
+    One IPv6 connection usually holds a whole /64, so counting full addresses
+    would let its owner take a fresh one for every request. An IPv4 address
+    written as IPv6 counts as that IPv4 address. Anything else is kept as is.
+    """
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if ip.version == 4:
+        return str(ip)
+    if ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ipaddress.IPv6Network((int(ip) >> 64 << 64, 64)))
