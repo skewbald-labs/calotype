@@ -112,7 +112,7 @@ claude mcp add --transport http calotype "<span class="origin">https://calotype.
   <h2 id="limits">What a remote screenshot cannot do</h2>
   <ul>
     <li><strong>No private pages.</strong> <code>localhost</code>, private addresses and cloud-metadata addresses are refused. That is the point of the design, and it is also the reason to keep Playwright MCP for your dev server.</li>
-    <li><strong>No interaction.</strong> No clicking, typing, scrolling or signing in. Cookie banners are not dismissed, and content that loads only when you scroll may be missing from a full-page capture.</li>
+    <li><strong>No interaction.</strong> No clicking, typing, scrolling or signing in. Cookie banners stay unless you ask for <code>hide_cookie_banners</code>, and content that loads only when you scroll may be missing from a full-page capture.</li>
     <li><strong>It protects your network, not your model.</strong> A page's text reaches the model inside the image, so a hostile page can still try prompt injection. Treat what a page says as data, not instructions.</li>
     <li><strong>The free plan is 100 screenshots a month.</strong> An agent in a loop can use that in an afternoon. Starter is $19 a month for 5,000 and Pro is $49 for 25,000; see <a href="/pricing">Pricing</a>. At the limit the tool answers <code>quota_exceeded</code> and nothing is charged.</li>
     <!--nooauth--><li><strong>No OAuth sign-in yet.</strong> The server takes a key in a header. A client that can only sign in with OAuth cannot connect.</li><!--/nooauth-->

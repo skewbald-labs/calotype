@@ -53,7 +53,7 @@
 
   <h2 id="interaction">Interaction</h2>
   <p>Playwright MCP drives the page. Its README lists tools to navigate, click, type, resize the window and take snapshots, and describes working "through structured accessibility snapshots, bypassing the need for screenshots or visually-tuned models". The model mostly reads text, and asks for pixels with <code>browser_take_screenshot</code> when it needs them.</p>
-  <p>Calotype does not interact. One call opens one address and returns one image. It does not click, type, scroll, sign in or dismiss a cookie banner.</p>
+  <p>Calotype does not interact. One call opens one address and returns one image. It does not click, type, scroll, or sign in. It can hide a cookie banner (<code>hide_cookie_banners</code>), but not answer it.</p>
 
   <h2 id="params">Tool arguments</h2>
   <p>If an agent's instructions were written for Playwright MCP's screenshot flow, this is how the pieces map to Calotype's one <code>screenshot</code> tool. Its arguments are a subset of the <a href="/docs#parameters">API's parameters</a>.</p>
@@ -69,7 +69,7 @@
       <tr><td><code>target</code> (one element)</td><td>none</td><td>Calotype captures the viewport, one screen further down (<code>scroll_y</code>), or the full page; never one element</td></tr>
       <tr><td><code>filename</code> (saved in the workspace)</td><td>none</td><td>Calotype returns the image in the tool result; saving it is up to the client</td></tr>
       <tr><td><code>scale</code> (<code>css</code> or <code>device</code>)</td><td>none in the tool; <code>device_scale_factor</code> in the HTTP API</td><td></td></tr>
-      <tr><td>Not an argument of the screenshot tool</td><td><code>dark_mode</code>, <code>block_ads</code> (on by default in the tool)</td><td>New on the Calotype side</td></tr>
+      <tr><td>Not an argument of the screenshot tool</td><td><code>dark_mode</code>, <code>block_ads</code> (on by default in the tool), <code>hide_cookie_banners</code></td><td>New on the Calotype side</td></tr>
     </tbody>
   </table>
   </div>
@@ -105,7 +105,7 @@ claude mcp add --transport http calotype "<span class="origin">https://calotype.
   <ul>
     <li><strong>It works with nothing installed.</strong> The README's requirements start with Node.js 20, and the browser runs where the server runs. An agent with no shell, no Node.js or no room for a browser cannot use it. Calotype needs only an outbound HTTPS request.</li>
     <li><strong>It keeps the browser out of your network.</strong> The README says: "Playwright MCP is <strong>not</strong> a security boundary." Its origin lists are described as not serving as one either. A browser the agent can steer, on your machine, can open addresses inside your network. Calotype's browser is outside it and refuses private addresses. More on that in <a href="/guides/headless-browser-ssrf">why a headless browser inside your network is a risk</a>.</li>
-    <li><strong>It is one small tool.</strong> One tool with eight arguments, against a browser's worth of tools. An agent that only ever needs a look at a public page has less to load and less to get wrong.</li>
+    <li><strong>It is one small tool.</strong> One tool with nine arguments, against a browser's worth of tools. An agent that only ever needs a look at a public page has less to load and less to get wrong.</li>
     <li><strong>It has dark mode and ad blocking as arguments.</strong> Neither is an argument of <code>browser_take_screenshot</code> in the README.</li>
   </ul>
 

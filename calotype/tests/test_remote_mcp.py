@@ -125,7 +125,7 @@ def test_tools_list(client, free_key):
     schema = tool["inputSchema"]
     assert schema["required"] == ["url"]
     props = schema["properties"]
-    assert set(props) == {"url", "full_page", "width", "height", "format", "dark_mode", "block_ads", "scroll_y"}
+    assert set(props) == {"url", "full_page", "width", "height", "format", "dark_mode", "block_ads", "hide_cookie_banners", "scroll_y"}
     assert (props["scroll_y"]["minimum"], props["scroll_y"]["maximum"], props["scroll_y"]["default"]) == (0, 20000, 0)
     assert (props["width"]["minimum"], props["width"]["maximum"]) == (100, 3840)
     assert (props["height"]["minimum"], props["height"]["maximum"]) == (100, 2160)

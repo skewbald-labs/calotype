@@ -67,10 +67,11 @@
       <tr><td><code>blockAds</code> (default <strong>true</strong>)</td><td><code>block_ads</code> (default false)</td><td>Send <code>"block_ads": true</code> to keep the behaviour</td></tr>
       <tr><td><code>darkMode</code></td><td><code>dark_mode</code></td><td>Rename</td></tr>
       <tr><td>Not compared: Calotype added it after this page's sources were read</td><td><code>scroll_y</code> (0 to 20,000)</td><td>New on the Calotype side: one screen further down the page, at the size of the first</td></tr>
+      <tr><td><code>blockCookieBanners</code></td><td><code>hide_cookie_banners</code></td><td>Added to Calotype on 31 December 2026. It hides banners and clicks nothing; how the two compare on a given page was not tested</td></tr>
     </tbody>
   </table>
   </div>
-  <p>Allscreenshots also blocks cookie banners and popups by default (<code>blockCookieBanners</code>, <code>blockPopups</code>). Calotype has no equivalent, so the same page may come back with a banner on it.</p>
+  <p>Allscreenshots also blocks cookie banners and popups by default (<code>blockCookieBanners</code>, <code>blockPopups</code>). On Calotype, cookie banners are hidden only when you send <code>hide_cookie_banners=true</code>, and there is no option for other pop-ups.</p>
 
   <h2 id="example">One request, before and after</h2>
   <p>An Allscreenshots request in the form its reference uses, built from the options above:</p>
@@ -92,7 +93,7 @@
   <ul>
     <li><strong>Interaction before the capture.</strong> An <code>actions</code> list of up to 25 steps: click, type, press a key, hover, select, scroll and wait. Calotype cannot touch the page.</li>
     <li><strong>Pages behind a login.</strong> <code>session.cookies</code>, <code>session.headers</code> and <code>session.storage</code> send cookies, request headers and browser storage.</li>
-    <li><strong>Cleaner shots.</strong> Cookie banners and popups blocked by default, <code>hideSelectors</code>, custom CSS, and an "AI cleanup" option for sticky bars and empty ad slots.</li>
+    <li><strong>Cleaner shots.</strong> Popups blocked by default, <code>hideSelectors</code>, custom CSS, and an "AI cleanup" option for sticky bars and empty ad slots.</li>
     <li><strong>Element capture.</strong> A <code>selector</code> option, and a compose feature that crops or combines captures.</li>
     <li><strong>Other outputs.</strong> PDF as a format, and HTML, Markdown and structured JSON from the same page load.</li>
     <li><strong>Stealth mode.</strong> For sites behind Cloudflare, DataDome and similar checks.</li>

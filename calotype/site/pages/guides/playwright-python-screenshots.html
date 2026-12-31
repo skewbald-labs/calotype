@@ -224,7 +224,7 @@ asyncio.run(capture("https://example.com", "example.png", "body"))</code></pre>
   <p>What it does not solve, so you can decide before you try it:</p>
   <ul>
     <li><strong>Lazy loading.</strong> Calotype does not scroll the page. It offers <code>delay_ms</code> (up to 10,000) and <code>wait_until</code>, which do not trigger content that waits for a scroll.</li>
-    <li><strong>Cookie banners.</strong> It does not click or hide them. <code>block_ads=true</code> blocks requests to a list of ad and tracking domains, nothing more.</li>
+    <li><strong>Cookie banners.</strong> It never clicks them. <code>hide_cookie_banners=true</code> hides most of them; an unusual one can stay. <code>block_ads=true</code> blocks requests to a list of ad and tracking domains, nothing more.</li>
     <li><strong>Pages that scroll inside an element</strong>, logged-in pages, and anything on a private network. It takes an address and nothing else: no scripts, cookies or headers of yours.</li>
     <li><strong>Long jobs.</strong> Each capture has 30 seconds, and a full page is cut off at 20,000 CSS pixels.</li>
   </ul>

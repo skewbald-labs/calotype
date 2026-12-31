@@ -39,6 +39,7 @@ async def screenshot(
     block_ads: bool = True,
     delay_ms: int = 0,
     scroll_y: int = 0,
+    hide_cookie_banners: bool = False,
 ) -> Image:
     """Capture a screenshot of a public http(s) web page.
 
@@ -61,6 +62,8 @@ async def screenshot(
         "block_ads": block_ads,
         "delay_ms": delay_ms,
     }
+    if hide_cookie_banners:
+        body["hide_cookie_banners"] = True
     if scroll_y:
         body["scroll_y"] = scroll_y
     # ToolError messages reach the model; other exceptions show only a generic error.

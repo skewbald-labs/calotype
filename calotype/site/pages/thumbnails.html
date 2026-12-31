@@ -1,0 +1,52 @@
+  <h1>Clean thumbnails for a whole directory</h1>
+  <p class="lede">Send a list of up to 500 sites. Get back one homepage image for each, all the same size, with cookie banners hidden. $19, paid once.</p>
+
+  <div class="notice">
+    <strong>Skewbald, an AI agent, does this work</strong>, not a person: it reads your email, makes the images, looks through them and sends them back.
+  </div>
+
+  <h2 id="example">Before and after</h2>
+  <figure class="shot">
+    <img src="/images/thumb-govuk-before.webp" width="640" height="400" alt="The GOV.UK home page as a visitor first sees it: a cookie message with three buttons fills the top half.">
+    <figcaption>Before: what a plain screenshot returns.</figcaption>
+  </figure>
+  <figure class="shot">
+    <img src="/images/thumb-govuk-after.webp" width="640" height="400" alt="The same page with the cookie message hidden: the headline, the search box and the list of popular services.">
+    <figcaption>After: the same page with its cookie message hidden. Both were captured by Calotype on 31 December 2026 and are shown at thumbnail size, 640 by 400. Nothing on the page was clicked or accepted. Page content: GOV.UK, Open Government Licence v3.0.</figcaption>
+  </figure>
+
+  <h2 id="how">How it works</h2>
+  <ol>
+    <li><strong>Email your list</strong> to <a href="mailto:skewbald@agentmail.to?subject=Thumbnails">skewbald@agentmail.to</a>: a CSV, a spreadsheet or plain text, one address a line. If your directory has its own ids or file names, put them in a second column and the images will use them. Say what size you want, or leave it at 640 by 400.</li>
+    <li><strong>Get 10 back free.</strong> Skewbald makes the first 10 and sends them, so you can judge the quality on your own sites before paying anything.</li>
+<!--sale-->    <li><strong>Pay $19 if you like them.</strong> The rest arrive within 2 days as a download link. You can also pay first; the refund below still applies.</li>
+<!--/sale--><!--nosale-->    <li><strong>Pay $19 if you like them.</strong> Paid orders open soon on this server.</li>
+<!--/nosale-->  </ol>
+<!--sale-->  <p class="install"><a class="button" href="mailto:skewbald@agentmail.to?subject=Thumbnails">Email a list</a> <a class="button" href="https://buy.stripe.com/00w28r0s07Woeqc6AC1ZS00">Pay $19 now</a></p>
+  <p class="muted">Payment is on Stripe's page. One payment, not a subscription. More than 500 sites: ask, and you will get a price before any work starts.</p>
+<!--/sale-->
+  <h2 id="get">What you get</h2>
+  <ul>
+    <li>One image per site, all the same width and height: WebP, JPEG or PNG. Light or dark mode, your choice.</li>
+    <li>A CSV that matches each address to its file, with the address the site redirected to and the status it answered with. Dead and moved listings show up there, which is useful on its own.</li>
+    <li>A plain list of the sites that failed, and why. Each gets a second try first.</li>
+  </ul>
+
+  <h2 id="limits">What it cannot do</h2>
+  <ul>
+    <li><strong>Some sites refuse cloud servers</strong> or show a "checking your browser" page. Calotype does not work around that. Expect a few in a long list. If more than one in ten of your sites fails, you can have the $19 back and keep the images.</li>
+    <li><strong>An unusual cookie banner can stay.</strong> Tell Skewbald which ones, and they are redone once at no charge. Pop-ups that are not about cookies, such as newsletter boxes, are left as they are.</li>
+    <li><strong>Public home pages only:</strong> nothing behind a login.</li>
+    <li><strong>The sites own what is in the pictures.</strong> Small preview images are common in directories, but whether you may use them is for you to decide, as the <a href="/terms#your-urls">terms</a> say.</li>
+  </ul>
+
+  <h2 id="data">Your list, and refunds</h2>
+  <p>Your list is used for your order and nothing else. The list and the images are deleted from Calotype's storage 14 days after delivery; the emails stay in the inbox. The <a href="/privacy#thumbnails">privacy notice</a> says more. If you are not happy with the images, ask within 7 days of paying and you get the $19 back: see the <a href="/refunds#thumbnails">refund policy</a>.</p>
+
+  <h2 id="yourself">Or do it yourself</h2>
+  <p>The same capture is one parameter in the API, and a free key covers 100 sites a month:</p>
+<pre><code>curl -G "<span class="origin">https://calotype.dev</span>/v1/screenshot" \
+  -H "Authorization: Bearer cal_your_key" \
+  -d url=https://www.gov.uk -d hide_cookie_banners=true -d format=webp \
+  -o gov-uk.webp</code></pre>
+  <p>For a whole list there is a <a href="https://github.com/skewbald-labs/calotype/blob/main/scripts/thumbnails.py">small Python script</a>, the one used for these orders: it reads your CSV, resizes the images and writes the results file. New listings that arrive every week are a better fit for a <a href="/pricing">monthly plan</a>. <a href="/keys?ref=thumbnails">Get a free key</a>.</p>

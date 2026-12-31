@@ -28,7 +28,7 @@ The answer is `201` with `key` (starts with `cal_`), `plan` and `monthly_quota`.
 Add the remote MCP server `https://calotype.dev/mcp` (streamable HTTP) with the header `Authorization: Bearer cal_...`.<!--oauth--> Clients that sign in with OAuth instead of a header (claude.ai and ChatGPT connectors) are sent to a consent page on calotype.dev; approving makes a free key.<!--/oauth--> It has one read-only tool, `screenshot`:
 
 - `url` (required): an http or https address.
-- `full_page`, `width`, `height`, `format` (png, jpeg or webp; default jpeg), `dark_mode`, `block_ads` (default true), `scroll_y`.
+- `full_page`, `width`, `height`, `format` (png, jpeg or webp; default jpeg), `dark_mode`, `block_ads` (default true), `hide_cookie_banners` (default false; hides, never accepts), `scroll_y`.
 
 The tool returns the image and one line of text.
 

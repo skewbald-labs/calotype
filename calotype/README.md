@@ -116,6 +116,7 @@ Each test writes under its own collection prefix and deletes it afterwards.
 | `wait_until` | load | load, domcontentloaded, networkidle, commit |
 | `block_ads` | false | blocks the domains in `adblock_domains.txt` and their subdomains |
 | `dark_mode` | false | sets `prefers-color-scheme: dark` |
+| `hide_cookie_banners` | false | hides cookie and consent banners (`banners.py`); clicks nothing. The answer has `X-Calotype-Banners-Hidden` |
 
 Unknown parameters are refused, so typos fail loudly. A capture has 30 seconds in total. The image comes back with headers `X-Calotype-Usage` (`used/limit`), `X-Calotype-Target-Status`, `X-Calotype-Page-Height` (the whole page's height; the MCP tool says the same in words, with the `scroll_y` of the next screen, when the image is one screen of a longer page), `X-Calotype-Scroll-Y` (for a one-screen capture, the y of the screen's top as captured), if the page hit the byte cap, `X-Calotype-Truncated: 1`, and, if the page had arrived but its `wait_until` state had not come after 18 s (it is then stopped and captured as it stands, and counts), `X-Calotype-Load: incomplete`, and, if the image is one flat colour even after up to 5 s more for the page to draw (it is returned and counts), `X-Calotype-Blank: 1`. A page that has not started to arrive by 24 s is a 504; a host none of whose addresses accepts a connection within 8 s is a 422 `target_unreachable` saying the site may refuse cloud servers.
 
@@ -227,7 +228,7 @@ There is also a local stdio server, for development against a local API:
   "env": {"CALOTYPE_API_KEY": "cal_...", "CALOTYPE_API_URL": "http://127.0.0.1:8080"}}}}
 ```
 
-It runs from a checkout of this repo (the working directory must contain `calotype/`). It has one tool, `screenshot(url, width, height, full_page, format, dark_mode, block_ads, delay_ms, scroll_y)`. It defaults to JPEG with ads blocked, to keep images small for model context. It is not published to PyPI; use the remote endpoint instead.
+It runs from a checkout of this repo (the working directory must contain `calotype/`). It has one tool, `screenshot(url, width, height, full_page, format, dark_mode, block_ads, delay_ms, scroll_y, hide_cookie_banners)`. It defaults to JPEG with ads blocked, to keep images small for model context. It is not published to PyPI; use the remote endpoint instead.
 
 ## Configuration
 

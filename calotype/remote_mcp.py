@@ -245,6 +245,9 @@ class RemoteMCP:
         ] = "jpeg",
         dark_mode: Annotated[bool, Field(description="Ask the page for its dark colour scheme.")] = False,
         block_ads: Annotated[bool, Field(description="Block requests to common ad and tracking domains.")] = True,
+        hide_cookie_banners: Annotated[
+            bool, Field(description="Hide cookie and consent banners before the capture. Nothing is clicked or accepted.")
+        ] = False,
         scroll_y: Annotated[
             int,
             Field(
@@ -272,6 +275,7 @@ class RemoteMCP:
             "format": format,
             "dark_mode": dark_mode,
             "block_ads": block_ads,
+            "hide_cookie_banners": hide_cookie_banners,
             "scroll_y": scroll_y,
         }
         try:

@@ -527,6 +527,9 @@ def create_app(
             # For a one-screen capture: the y of the screen's top in the page, as captured. A scroll_y
             # past the last screen is moved up to it, so this can be less than was asked.
             headers["X-Calotype-Scroll-Y"] = str(result.meta["scroll_y"])
+        if result.final_url and result.final_url.isascii() and result.final_url.isprintable() and len(result.final_url) <= 2048:
+            # Where the page ended up after redirects. Told to the caller only; never logged.
+            headers["X-Calotype-Final-Url"] = result.final_url
         if result.truncated:
             headers["X-Calotype-Truncated"] = "1"
         if result.incomplete:
@@ -537,6 +540,9 @@ def create_app(
             # The image is one flat colour: the page had drawn nothing, even after a few seconds more.
             # Returned and counted all the same (a blank page can be the real page). Left out otherwise.
             headers["X-Calotype-Blank"] = "1"
+        if result.banners_hidden is not None:
+            # Only when hide_cookie_banners asked: how many cookie or consent banners were hidden.
+            headers["X-Calotype-Banners-Hidden"] = str(result.banners_hidden)
         if shot.credits is not None:
             headers["X-Calotype-Credits"] = str(shot.credits)
         return Response(content=result.image, media_type=result.content_type, headers=headers)

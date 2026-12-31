@@ -71,6 +71,13 @@ PAGES: tuple[Page, ...] = (
         nav_label="Pricing",
     ),
     Page(
+        "/thumbnails",
+        "thumbnails.html",
+        "Website thumbnails for a whole directory, $19 | Calotype",
+        "Send a list of up to 500 sites and get same-size homepage thumbnails with cookie banners hidden. "
+        "$19 once, the first 10 free. Done by Skewbald, an AI agent.",
+    ),
+    Page(
         "/switch",
         "switch.html",
         "Switching to Calotype from another screenshot API | Calotype",

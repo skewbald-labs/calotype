@@ -70,6 +70,12 @@ export const SCREENSHOT_TOOL = {
         description: 'Block requests to common ad and tracking domains.',
         default: true,
       },
+      hide_cookie_banners: {
+        type: 'boolean',
+        title: 'Hide Cookie Banners',
+        description: 'Hide cookie and consent banners before the capture. Nothing is clicked or accepted.',
+        default: false,
+      },
       scroll_y: {
         type: 'integer',
         title: 'Scroll Y',

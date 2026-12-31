@@ -66,6 +66,7 @@
       <tr><td><code>no_ads</code></td><td><code>block_ads</code></td><td>Rename</td></tr>
       <tr><td>None found in the parameter table</td><td><code>dark_mode</code></td><td>New on the Calotype side</td></tr>
       <tr><td>Not compared: Calotype added it after this page's sources were read</td><td><code>scroll_y</code> (0 to 20,000)</td><td>New on the Calotype side: one screen further down the page, at the size of the first</td></tr>
+      <tr><td><code>no_cookie_banners</code></td><td><code>hide_cookie_banners</code></td><td>Added to Calotype on 31 December 2026. It hides banners and clicks nothing; how the two compare on a given page was not tested</td></tr>
     </tbody>
   </table>
   </div>
@@ -86,7 +87,7 @@
   <ul>
     <li><strong>Pages behind a login.</strong> <code>cookies</code> and <code>headers</code> parameters, plus <code>user_agent</code> and <code>accept_language</code>.</li>
     <li><strong>Element capture.</strong> <code>element</code> captures the first match of a CSS selector, and <code>crop</code> captures an area.</li>
-    <li><strong>Cleaner shots.</strong> <code>no_cookie_banners</code> and <code>no_tracking</code>, besides ads, and <code>css</code> and <code>js</code> injection.</li>
+    <li><strong>Cleaner shots.</strong> <code>no_tracking</code>, besides ads and cookie banners, and <code>css</code> and <code>js</code> injection.</li>
     <li><strong>Waiting for the page.</strong> <code>wait_for</code> waits for a selector, <code>scroll_page</code> scrolls first to trigger lazy content, and <code>fail_on_status</code> turns chosen HTTP statuses into errors.</li>
     <li><strong>Proxies and location.</strong> A <code>proxy</code> parameter for your own proxy, geolocation by <code>latitude</code> and <code>longitude</code>, and <code>time_zone</code>. Managed proxies and a choice of IP country are on the custom enterprise plan.</li>
     <li><strong>Delivery.</strong> Export to S3 or an S3-compatible store, a cache with a <code>ttl</code>, and a JSON answer with links.</li>
@@ -112,7 +113,7 @@
     <li>1,000 screenshots a month is enough, or about 10,000 is: ApiFlash is the smaller bill in both cases;</li>
     <li>you need more than 25,000 a month;</li>
     <li>you send cookies or headers, or capture single elements or cropped areas;</li>
-    <li>you hide cookie banners, inject CSS or JavaScript, or wait for a selector;</li>
+    <li>you inject CSS or JavaScript, or wait for a selector;</li>
     <li>you use your own proxy, geolocation or a time zone;</li>
     <li>you rely on its cache to avoid paying twice for the same capture, or on S3 export;</li>
     <li>you want a supplier that has been running for years.</li>

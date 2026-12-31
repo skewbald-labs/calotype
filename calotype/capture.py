@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from playwright.async_api import Browser, Error as PlaywrightError, Playwright, Route, async_playwright
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from .banners import HIDE_JS, INIT_JS, SETTLE_S as BANNER_SETTLE_S, hide_args
 from .egress import UNREACHABLE_HEADER, EgressSession
 from .logs import log_event
 from .params import CONTENT_TYPES, ScreenshotParams
@@ -68,6 +69,9 @@ class CaptureResult:
     # True when the image is one flat colour, still, after the extra wait for a blank page
     # (BLANK_WAIT_S). Sent as X-Calotype-Blank: 1.
     blank: bool = False
+    # How many cookie or consent banners were hidden, when hide_cookie_banners asked for it; None
+    # when it did not, or when the page would not say. Sent as X-Calotype-Banners-Hidden.
+    banners_hidden: int | None = None
 
 
 # Said when no address of the page's host would accept a connection (egress.py).
@@ -302,6 +306,8 @@ class Renderer:
                 await route.continue_()
 
             await context.route("**/*", route_handler)
+            if params.hide_cookie_banners:
+                await context.add_init_script(INIT_JS)
             page = await context.new_page()
             remaining_ms = max(1000, int((deadline - time.monotonic()) * 1000))
             page.set_default_timeout(remaining_ms)
@@ -344,12 +350,22 @@ class Renderer:
                 # Never so long that the screenshot's own reserve is eaten into.
                 await asyncio.sleep(min(params.delay_ms / 1000, max(0.0, deadline - time.monotonic() - SCROLL_RESERVE_S)))
 
+            banners = None
+            if params.hide_cookie_banners:
+                step("banners")
+                # Before the scroll, since a banner can stop the page from scrolling.
+                banners = await self._hide_banners(page, deadline)
+
             scroll_y = None
             step("scroll")
             if params.full_page:
                 await self._scroll_through(page, params, deadline)
             elif params.scroll_y:
                 scroll_y = await self._scroll_to(page, params, deadline)
+            if params.hide_cookie_banners:
+                step("banners")
+                # One that came late, or that waited for the first scroll.
+                banners = _add(banners, await self._hide_banners(page, deadline, settle_s=0))
             step("measure")
             page_height = await self._page_height(page)
             if not params.full_page and scroll_y is None:
@@ -369,6 +385,8 @@ class Renderer:
                     scroll_y = await self._scroll_to(page, params, deadline)
                 else:
                     scroll_y = await self._scroll_position(page)
+                if params.hide_cookie_banners:
+                    banners = _add(banners, await self._hide_banners(page, deadline, settle_s=0))
                 page_height = await self._page_height(page)
                 step("screenshot_again")
                 image = await self._screenshot(page, params, page_height)
@@ -391,6 +409,7 @@ class Renderer:
                 final_url=page.url,
                 incomplete=incomplete,
                 blank=blank,
+                banners_hidden=banners,
             )
         finally:
             if context is not None:
@@ -504,6 +523,23 @@ class Renderer:
             return not self.policy.ip_allowed(literal, port)
         return is_blocked_hostname(host)
 
+    async def _hide_banners(self, page, deadline: float, settle_s: float = BANNER_SETTLE_S) -> int | None:
+        """Hide cookie and consent banners (banners.py); return how many, or None if the page will not say.
+
+        Never runs into the screenshot's reserve. Best effort: a page that breaks the script is
+        captured as it stands.
+        """
+        left = deadline - time.monotonic() - SCROLL_RESERVE_S
+        if left <= 0.5:
+            settle_s = 0
+        try:
+            return int(await _by(
+                page.evaluate(HIDE_JS, hide_args(min(settle_s, max(0.0, left)))),
+                max(deadline - SCROLL_RESERVE_S, time.monotonic() + PAGE_READ_S),
+            ))
+        except (PlaywrightError, asyncio.TimeoutError, TypeError, ValueError):
+            return None
+
     async def _scroll_through(self, page, params: ScreenshotParams, deadline: float) -> None:
         """Before a full-page capture, scroll down the page one screen at a time and back to the top.
 
@@ -603,6 +639,11 @@ class Renderer:
             if int(height or 0) > cap:
                 kwargs["clip"] = {"x": 0, "y": 0, "width": params.width, "height": cap}
         return await page.screenshot(**kwargs)
+
+
+def _add(a: int | None, b: int | None) -> int | None:
+    """The sum of two counts, where None is a count the page would not give."""
+    return b if a is None else a if b is None else a + b
 
 
 def _ms_until(t: float) -> int:

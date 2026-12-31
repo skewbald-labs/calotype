@@ -25,7 +25,7 @@ const CONTENT_TYPES = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp'
 const ARGUMENTS = Object.entries(SCREENSHOT_TOOL.inputSchema.properties);
 // Arguments the API took later than the others: sent only when set, so an older API,
 // which refuses parameters it does not know, still answers every other call.
-const SENT_ONLY_WHEN_SET = new Set(['scroll_y']);
+const SENT_ONLY_WHEN_SET = new Set(['scroll_y', 'hide_cookie_banners']);
 
 /** What to tell a caller whose environment has no key. */
 export function keyHelp(origin) {

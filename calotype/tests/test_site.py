@@ -858,7 +858,7 @@ H8_SOURCES = {
     ),
 }
 # The arguments of the hosted MCP server's one tool (remote_mcp.py), a subset of the API's parameters.
-MCP_TOOL_ARGUMENTS = {"url", "full_page", "width", "height", "format", "dark_mode", "block_ads", "scroll_y"}
+MCP_TOOL_ARGUMENTS = {"url", "full_page", "width", "height", "format", "dark_mode", "block_ads", "hide_cookie_banners", "scroll_y"}
 
 
 def h8_ref_tag(path: str) -> str:

@@ -425,6 +425,71 @@ def test_the_mcp_tool_text_follows_the_screens_of_a_real_page(make_client, site,
 # arriving at 8 s (COMMIT_RESERVE_S, 6 s, before the end).
 
 
+OVERLAY = "position:fixed;left:0;right:0;bottom:0;height:400px;background:#f00"
+# Each page is white with a red banner over its lower half; only the pixels say whether it went.
+BANNER_PAGES = {
+    "listed": f"<div id='onetrust-consent-sdk'><div style='{OVERLAY}'>We value your privacy</div></div>",
+    "unlisted": f"<div style='{OVERLAY}'>We use cookies to improve things.<button>Accept all</button></div>",
+    "german": f"<div style='{OVERLAY}'>Wir verwenden Cookies.<button>Alle akzeptieren</button></div>",
+    "in shadow": (
+        "<div id='h'></div><script>const r=document.getElementById('h').attachShadow({mode:'open'});"
+        f"r.innerHTML=\"<div style='{OVERLAY}'>This site uses cookies <button>Got it</button></div>\"</script>"
+    ),
+    "named, in the page's flow": (
+        "<div class='site-cookie-banner' style='margin-top:380px;height:420px;background:#f00'>"
+        "Cookies on this site <button>Reject additional cookies</button></div>"
+    ),
+    "late": (
+        "<script>setTimeout(()=>{const d=document.createElement('div');"
+        f"d.style.cssText='{OVERLAY}';d.innerHTML='Cookies? <button>OK</button>';document.body.append(d)}},900)</script>"
+    ),
+    "with a dimmed layer and a locked page": (
+        "<style>body{overflow:hidden}</style><div style='position:fixed;inset:0;background:rgba(255,0,0,.6)'></div>"
+        f"<div role='dialog' style='{OVERLAY}'>Your consent <a href='#'>Continue without accepting</a></div>"
+    ),
+}
+KEPT_PAGES = {
+    "a sign-up box": f"<div style='{OVERLAY}'>Join our newsletter <button>OK</button></div>",
+    "a bakery's header": f"<header style='{OVERLAY}'>Fresh cookies daily <nav><a href='#'>Continue to order</a></nav></header>",
+    "a sticky bar with no answer": f"<div style='{OVERLAY}'>Our cookie recipes <a href='#'>Recipes</a></div>",
+}
+
+
+def _shot(make_client, site, key, body: str, **extra):
+    site.routes["/banner"] = html(
+        f"<!doctype html><body style='margin:0;background:#fff'><p>page</p>{body}<div style='height:2000px'></div></body>")
+    r = make_client().post("/v1/screenshot", json={"url": site.url("/banner"), **extra}, headers=auth(key))
+    assert r.status_code == 200, r.text
+    return r
+
+
+def _red(r) -> bool:
+    red, green, _ = Image.open(io.BytesIO(r.content)).convert("RGB").getpixel((900, 700))
+    return red > 200 and green < 200
+
+
+@pytest.mark.parametrize("name", BANNER_PAGES)
+def test_a_cookie_banner_is_hidden_only_when_asked(make_client, site, free_key, name):
+    r = _shot(make_client, site, free_key, BANNER_PAGES[name], hide_cookie_banners=True)
+    assert not _red(r) and int(r.headers["X-Calotype-Banners-Hidden"]) >= 1
+    # The late one may not be there yet in a plain capture, which waits for load only.
+    plain = _shot(make_client, site, free_key, BANNER_PAGES[name], delay_ms=1200 if name == "late" else 0)
+    assert _red(plain) and "X-Calotype-Banners-Hidden" not in plain.headers
+
+
+@pytest.mark.parametrize("name", KEPT_PAGES)
+def test_what_is_not_a_cookie_banner_stays(make_client, site, free_key, name):
+    r = _shot(make_client, site, free_key, KEPT_PAGES[name], hide_cookie_banners=True)
+    assert _red(r) and r.headers["X-Calotype-Banners-Hidden"] == "0"
+
+
+def test_a_page_locked_behind_its_banner_is_captured_whole(make_client, site, free_key):
+    body = BANNER_PAGES["with a dimmed layer and a locked page"]
+    r = _shot(make_client, site, free_key, body, hide_cookie_banners=True, full_page=True)
+    image = Image.open(io.BytesIO(r.content)).convert("RGB")
+    assert image.height > 1900 and image.getpixel((900, 1500)) == (255, 255, 255)
+
+
 def _never_retrieved(caplog) -> list[str]:
     import gc
 

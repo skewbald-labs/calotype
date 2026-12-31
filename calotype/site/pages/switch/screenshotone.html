@@ -55,6 +55,7 @@
       <tr><td><code>block_ads</code></td><td><code>block_ads</code></td><td>Same</td></tr>
       <tr><td><code>dark_mode</code></td><td><code>dark_mode</code></td><td>Same</td></tr>
       <tr><td>Not compared: Calotype added it after this page's sources were read</td><td><code>scroll_y</code> (0 to 20,000)</td><td>New on the Calotype side: one screen further down the page, at the size of the first</td></tr>
+      <tr><td><code>block_cookie_banners</code></td><td><code>hide_cookie_banners</code></td><td>Added to Calotype on 31 December 2026. It hides banners and clicks nothing; how the two compare on a given page was not tested</td></tr>
     </tbody>
   </table>
   </div>
@@ -76,7 +77,7 @@
     <li><strong>HTML rendering.</strong> An <code>html</code> option renders markup you send, with no public address needed.</li>
     <li><strong>Pages behind a login.</strong> <code>cookies</code>, <code>headers</code> and an <code>authorization</code> option for pages behind basic authentication or a token.</li>
     <li><strong>Element capture.</strong> A <code>selector</code> option captures one element.</li>
-    <li><strong>Cleaner shots.</strong> <code>block_cookie_banners</code> and chat-widget blocking, besides ads.</li>
+    <li><strong>Cleaner shots.</strong> Chat-widget blocking, besides ads and cookie banners.</li>
     <li><strong>Proxies and location.</strong> A <code>proxy</code> option for your own proxy, and <code>ip_country_code</code> for a choice of country ("Choose IP location" is on Growth and up).</li>
     <li><strong>Stealth mode, caching, signed links, webhooks and upload to S3</strong>, all listed on the Basic plan. GPU rendering on Scale.</li>
     <li><strong>Higher limits.</strong> A device scale factor up to 5, and plans up to 50,000 a month, with more on request.</li>
@@ -100,7 +101,7 @@
   <ul>
     <li>you render PDF, HTML, Markdown or video;</li>
     <li>you capture pages behind a login, or single elements;</li>
-    <li>you need a proxy, a chosen country, stealth mode or cookie-banner blocking;</li>
+    <li>you need a proxy, a chosen country, stealth mode or chat-widget blocking;</li>
     <li>you rely on its cache, signed links, webhooks, S3 upload or a no-code tool;</li>
     <li>you need more than 25,000 a month, or want to pay for extra use instead of stopping;</li>
     <!--nooauth--><li>your MCP client signs in with OAuth and cannot send a header;</li><!--/nooauth-->

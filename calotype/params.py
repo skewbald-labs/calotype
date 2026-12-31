@@ -39,6 +39,8 @@ class ScreenshotParams(BaseModel):
     wait_until: WaitUntil = "load"
     block_ads: bool = False
     dark_mode: bool = False
+    # Hide cookie and consent banners (banners.py). Nothing is clicked.
+    hide_cookie_banners: bool = False
 
     @field_validator("format", mode="before")
     @classmethod
