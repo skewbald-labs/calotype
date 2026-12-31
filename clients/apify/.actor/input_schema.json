@@ -1,0 +1,60 @@
+{
+  "title": "Screenshot Set",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "urls": {
+      "title": "Pages",
+      "type": "array",
+      "description": "Addresses to capture, one per line, up to 500. https:// is added when it is missing.",
+      "editor": "stringList",
+      "prefill": ["https://www.wikipedia.org"],
+      "minItems": 1,
+      "maxItems": 500
+    },
+    "devices": {
+      "title": "Sizes",
+      "type": "array",
+      "description": "Desktop is 1440 x 900, tablet 820 x 1180, phone 390 x 844 at double sharpness. These are window sizes: the page is not told it is on a phone.",
+      "editor": "select",
+      "items": {
+        "type": "string",
+        "enum": ["desktop", "tablet", "phone"],
+        "enumTitles": ["Desktop", "Tablet", "Phone"]
+      },
+      "uniqueItems": true,
+      "default": ["desktop", "tablet", "phone"]
+    },
+    "themes": {
+      "title": "Themes",
+      "type": "array",
+      "description": "Dark asks the page for its dark theme. When both are chosen and the page has no dark theme, the dark image is free.",
+      "editor": "select",
+      "items": { "type": "string", "enum": ["light", "dark"], "enumTitles": ["Light", "Dark"] },
+      "uniqueItems": true,
+      "default": ["light", "dark"]
+    },
+    "fullPage": {
+      "title": "Whole page",
+      "type": "boolean",
+      "description": "Capture the page from top to bottom instead of the first screen.",
+      "default": false
+    },
+    "hideCookieBanners": {
+      "title": "Hide cookie banners",
+      "type": "boolean",
+      "description": "Hides cookie and consent banners. Nothing is clicked, so no consent is given or refused.",
+      "default": true
+    },
+    "format": {
+      "title": "Image format",
+      "type": "string",
+      "description": "File type of the images.",
+      "editor": "select",
+      "enum": ["png", "jpeg", "webp"],
+      "enumTitles": ["PNG", "JPEG", "WebP"],
+      "default": "png"
+    }
+  },
+  "required": ["urls"]
+}

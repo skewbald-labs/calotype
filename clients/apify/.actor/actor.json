@@ -1,0 +1,14 @@
+{
+  "actorSpecification": 1,
+  "name": "screenshot-set",
+  "title": "Screenshot Set: desktop, tablet, phone, light and dark",
+  "description": "One address in, a full set of screenshots out: desktop, tablet and phone sizes, in light and dark. Cookie banners hidden. Failed pages are free.",
+  "version": "0.1",
+  "buildTag": "latest",
+  "dockerfile": "./Dockerfile",
+  "dockerContextDir": "../../..",
+  "minMemoryMbytes": 2048,
+  "maxMemoryMbytes": 4096,
+  "input": "./input_schema.json",
+  "storages": { "dataset": "./dataset_schema.json" }
+}

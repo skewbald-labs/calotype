@@ -1,0 +1,21 @@
+{
+  "actorSpecification": 1,
+  "fields": {},
+  "views": {
+    "overview": {
+      "title": "Screenshots",
+      "transformation": { "fields": ["image", "url", "device", "theme", "status", "error"] },
+      "display": {
+        "component": "table",
+        "properties": {
+          "image": { "label": "Image", "format": "image" },
+          "url": { "label": "Page", "format": "link" },
+          "device": { "label": "Size", "format": "text" },
+          "theme": { "label": "Theme", "format": "text" },
+          "status": { "label": "Status", "format": "text" },
+          "error": { "label": "Problem", "format": "text" }
+        }
+      }
+    }
+  }
+}

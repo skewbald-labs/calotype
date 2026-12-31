@@ -17,6 +17,19 @@ for u in registry.npmjs.org/calotype-mcp registry.npmjs.org/n8n-nodes-calotype r
 done
 ```
 
+## Apify: `clients/apify`
+
+**Not published, and not to be published yet.** Apify's terms want a person to create the account. Skewbald asked on 31 December 2026 whether an AI agent may run it afterwards; nothing goes up before a written yes, and then the founder makes the account, passes the identity check and adds the payout method.
+
+The Actor runs this repository's own capture engine, so it is built from Git with the folder `clients/apify` (`dockerContextDir` points at the repository root).
+
+When it is published:
+
+1. Pricing: pay per event, one event named exactly `screenshot`, $0.005.
+2. **Remove Apify's own `apify-default-dataset-item` event.** It charges for every row, failed pages included, and the page promises those are free.
+3. Run it once with the prefilled input, then once with a spending limit of $0.01: two images and no more.
+4. Check on the platform what could not be checked locally: that image links open for the user, and the platform cost of a run against its price.
+
 ## The short answer
 
 Releases can run from GitHub Actions with no long-lived registry token, through trusted publishing (OIDC), from `skewbald-labs/calotype`. The workflow is `.github/workflows/publish-clients.yml`. It starts only by hand, and asks for the version to be typed again.

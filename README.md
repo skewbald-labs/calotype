@@ -130,6 +130,8 @@ Three thin clients for the hosted API are in this repository, under `clients/`. 
 - [`clients/python`](clients/python): `calotype`, a typed Python client with no dependencies: `Calotype(key).screenshot(url)` returns the image bytes.
 - [`clients/n8n`](clients/n8n): `n8n-nodes-calotype`, an n8n community node with one operation, Take Screenshot, that returns the image as a file.
 
+[`clients/apify`](clients/apify) is not a client: it is an Apify Actor that runs the capture engine itself and returns a page at three sizes, in light and dark. Not published yet.
+
 How they will be published: [`clients/PUBLISHING.md`](clients/PUBLISHING.md).
 
 ## What's in here
