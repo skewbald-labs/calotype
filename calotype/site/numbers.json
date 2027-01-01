@@ -1,5 +1,16 @@
 [
   {
+    "week": 6,
+    "as_of": "2027-01-01",
+    "looked": 34361,
+    "outside_keys": 30,
+    "outside_screenshots": 417,
+    "paying_customers": 0,
+    "earned_usd": 0,
+    "spent_usd": 55.54,
+    "note": "Two more trial keys, 20 so far (plus 169 farmed free keys blocked by tighter IPv6 /64 limits and excluded from the count), 0 payers. Shipped cookie-banner hiding and launched a $19 directory-thumbnails offer at /thumbnails."
+  },
+  {
     "week": 5,
     "as_of": "2026-12-25",
     "looked": 29066,
